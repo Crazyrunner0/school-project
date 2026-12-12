@@ -8,6 +8,7 @@ import { DeadliftAnalyzer } from './deadliftAnalyzer.js';
 import { JumpingJacksAnalyzer } from './jumpingJacksAnalyzer.js';
 import { GluteBridgeAnalyzer } from './gluteBridgeAnalyzer.js';
 import { PullUpAnalyzer } from './pullupAnalyzer.js';
+import { PushUpAnalyzer } from './pushUpAnalyzer.js';
 
 const REP_GOALS = Object.freeze([5, 10, 15, 20]);
 const TIME_GOALS = Object.freeze([15, 30, 45, 60]);
@@ -84,6 +85,13 @@ export const EXERCISES = Object.freeze({
     goals: REP_GOALS, defaultGoal: 10,
     hint: 'Покажите обе руки и лицо. Сзади без видимого рта или носа подсчёт недоступен.',
     initialAdvice: 'Покажите обе руки и лицо, затем начните из виса.'
+  }),
+  pushup: Object.freeze({
+    muscle: 'Грудь/Трицепс', camera: 'Камера сбоку',
+    label: 'Отжимания', mode: 'reps', input: 'timestamp', Analyzer: PushUpAnalyzer,
+    goals: REP_GOALS, defaultGoal: 10,
+    hint: 'Камера сбоку, горизонтально и на уровне пола. Покажите плечо, локоть, кисть, таз и лодыжку.',
+    initialAdvice: 'Примите верхнее положение на выпрямленных руках и покажите тело сбоку.'
   })
 });
 

@@ -130,7 +130,7 @@ const goalOptions = [5, 10, 15, 20].map((value) => {
   return button;
 });
 const exerciseIds = ['squat', 'plank', 'sidePlank', 'bicepCurl', 'lunge', 'overheadPress',
-  'deadlift', 'jumpingJacks', 'gluteBridge', 'pullup'];
+  'deadlift', 'jumpingJacks', 'gluteBridge', 'pullup', 'pushup'];
 const exerciseCards = exerciseIds.map((id) => {
   const button = new Element(`exercise-${id}`);
   button.dataset.exercise = id;
@@ -1081,19 +1081,19 @@ test('радиокарточки обновляют данные, управля
   assert.equal(element('exercise-selected-name').textContent, 'Планка');
   assert.equal(element('exercise-selected-muscle').textContent, 'Кор');
   assert.equal(element('exercise-selected-mode').textContent, 'Таймер');
-  assert.equal(element('exercise-position').textContent, '02 / 10');
+  assert.equal(element('exercise-position').textContent, '02 / 11');
   assert.equal(element('exercise-sheet-selection').textContent, 'Планка');
   assert.match(element('exercise-hint').textContent, /сбоку/i);
   assert.equal(element('goal-unit').textContent, 'СЕКУНДЫ');
 
   key(exerciseCards[1], 'End');
-  assert.equal(app.currentExerciseId, 'pullup');
-  assert.equal(document.activeElement, exerciseCards[9]);
-  key(exerciseCards[9], 'ArrowRight');
+  assert.equal(app.currentExerciseId, 'pushup');
+  assert.equal(document.activeElement, exerciseCards[10]);
+  key(exerciseCards[10], 'ArrowRight');
   assert.equal(app.currentExerciseId, 'squat');
   key(exerciseCards[0], 'ArrowLeft');
-  assert.equal(app.currentExerciseId, 'pullup');
-  key(exerciseCards[9], 'Home');
+  assert.equal(app.currentExerciseId, 'pushup');
+  key(exerciseCards[10], 'Home');
   assert.equal(app.currentExerciseId, 'squat');
 
   const cancel = new Event('cancel', { cancelable: true });
@@ -1300,8 +1300,8 @@ test('задержавшиеся результаты до паузы или в 
   nearSeconds(app.currentAnalyzer.activeHoldTime, 0.3);
 });
 
-test('автоматы jumping jacks и подтягиваний получают возрастающие timestamps после seek и смены источника', async () => {
-  for (const id of ['jumpingJacks', 'pullup']) {
+test('автоматы jumping jacks, подтягиваний и отжиманий получают возрастающие timestamps после seek и смены источника', async () => {
+  for (const id of ['jumpingJacks', 'pullup', 'pushup']) {
     beginIdleTest();
     app.selectExercise(id);
     app.activateWorkoutForTest();
@@ -1328,7 +1328,7 @@ test('автоматы jumping jacks и подтягиваний получаю�
 });
 
 test('все упражнения на повторы передают HUD результат и текст собственного анализатора', () => {
-  for (const id of ['bicepCurl', 'lunge', 'overheadPress', 'deadlift', 'jumpingJacks', 'gluteBridge', 'pullup']) {
+  for (const id of ['bicepCurl', 'lunge', 'overheadPress', 'deadlift', 'jumpingJacks', 'gluteBridge', 'pullup', 'pushup']) {
     beginIdleTest();
     app.selectExercise(id);
     app.activateWorkoutForTest();
@@ -1378,6 +1378,23 @@ function pullupPose(angle, shoulderY) {
   return points;
 }
 
+function pushupPose(angle, body = 180) {
+  const points = Array.from({ length: 33 }, () => ({ x: NaN, y: NaN, visibility: 0 }));
+  const shoulder = { x: 200, y: 240 }, ankle = { x: 800, y: 300 }, wrist = { x: 220, y: 420 };
+  const middle = (a, b, degrees, sign) => {
+    const dx = b.x - a.x, dy = b.y - a.y, span = Math.hypot(dx, dy);
+    const offset = span / 2 * Math.tan((180 - degrees) * Math.PI / 360);
+    return { x: (a.x + b.x) / 2 - sign * dy / span * offset,
+      y: (a.y + b.y) / 2 + sign * dx / span * offset };
+  };
+  const elbow = middle(shoulder, wrist, angle, -1);
+  const hip = middle(shoulder, ankle, body, 1);
+  for (const [index, point] of [[11, shoulder], [13, elbow], [15, wrist], [23, hip], [27, ankle]]) {
+    points[index] = { x: point.x / 1000, y: point.y / 600, visibility: 1, presence: 1 };
+  }
+  return points;
+}
+
 test('jumping jacks: полный синтетический цикл через приложение достигает цели', () => {
   beginIdleTest();
   app.selectExercise('jumpingJacks');
@@ -1413,6 +1430,64 @@ test('подтягивания: полный синтетический HANG →
   assert.equal(app.workout.lastResult.exerciseId, 'pullup');
   assert.equal(app.workout.lastResult.repCount, 1);
   assert.equal(element('results-reps').textContent, '1');
+});
+
+test('отжимания: цель и последнее замечание доходят от анализатора до итогов', () => {
+  beginIdleTest();
+  app.selectExercise('pushup');
+  app.activateWorkoutForTest(1);
+  app.activateCameraForTest(makeStream());
+  video.videoWidth = 1000; video.videoHeight = 600;
+  for (const [index, [angle, body]] of [[170,180], [130,140], [90,140], [120,180], [170,180]].entries()) {
+    testPose = pushupPose(angle, body);
+    clock = 100 + index * 100;
+    video.currentTime = 0.1 + index * 0.1;
+    app.processPoseFrame();
+  }
+  assert.equal(app.workout.active, false);
+  const result = app.workout.lastResult;
+  assert.equal(result.exerciseId, 'pushup');
+  assert.equal(result.repCount, 1);
+  assert.equal(result.analytics.flaggedReps, 1);
+  assert.equal(result.analytics.scorePercent, 0);
+  assert.deepEqual(result.analytics.errors.map(({ name, count }) => [name, count]), [['Не прогибайте таз (поясницу)', 1]]);
+  assert.equal(element('results-reps').textContent, '1');
+  assert.equal(element('results-grade').textContent, 'Много замечаний');
+});
+
+test('отжимания: пауза и предпросмотр после seek не завершают и не начинают попытку', async () => {
+  beginIdleTest();
+  app.selectExercise('pushup');
+  app.activateWorkoutForTest();
+  video.videoWidth = 1000; video.videoHeight = 600;
+  testPose = pushupPose(170);
+  await loadFile('pushup.webm');
+  fileFrame(0.1);
+  testPose = pushupPose(90); fileFrame(0.2);
+  assert.equal(app.currentAnalyzer.currentPhase, 'BOTTOM');
+  video.pause();
+  assert.equal(app.currentAnalyzer.currentPhase, 'WAITING');
+  assert.equal(element('squat-phase').textContent, 'Пауза');
+  video.seeking = true;
+  video.currentTime = 0.05;
+  video.dispatchEvent(new Event('seeking'));
+  testPose = pushupPose(170);
+  video.seeking = false;
+  video.dispatchEvent(new Event('seeked'));
+  await wait(120);
+  assert.equal(app.currentAnalyzer.currentPhase, 'WAITING');
+  assert.equal(element('squat-phase').textContent, 'Пауза');
+  await video.play();
+  testPose = pushupPose(90); fileFrame(0.1); // верхний кадр предпросмотра не начнёт повтор
+  testPose = pushupPose(170); fileFrame(0.2);
+  assert.equal(app.currentAnalyzer.repCount, 0);
+  testPose = pushupPose(130); fileFrame(0.3);
+  testPose = pushupPose(90); fileFrame(0.4);
+  testPose = pushupPose(170); fileFrame(0.5);
+  assert.equal(app.currentAnalyzer.repCount, 1);
+  const result = app.finishWorkout('manual');
+  assert.equal(result.analytics.cleanReps, 1);
+  assert.equal(result.analytics.unknownReps, 0);
 });
 
 for (const [id, pose] of Object.entries(holdPoses)) {

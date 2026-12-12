@@ -41,7 +41,8 @@ const server = http.createServer((req, res) => {
     const options = { headless: true, args: ['--mute-audio'] };
     if (process.env.MOTION_CHROMIUM_PATH) options.executablePath = process.env.MOTION_CHROMIUM_PATH;
     if (process.env.MOTION_SPARTICUZ === '1') {
-      const sparticuz = require('@sparticuz/chromium').default;
+      const module = require('@sparticuz/chromium');
+      const sparticuz = module.default ?? module;
       options.executablePath = await sparticuz.executablePath();
       options.args.push(...sparticuz.args);
     }

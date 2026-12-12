@@ -1126,8 +1126,12 @@ function chooseAdvice(result) {
     // Для повторений отсутствие предупреждений не равно оценке безопасности.
     const text = result.feedbackMessage || currentExercise.initialAdvice;
     const hasError = Array.isArray(result.currentErrors) && result.currentErrors.length > 0;
-    const level = hasError || (currentExercise.mode === 'time' && !result.isFormCorrect)
-      ? 'warning' : currentExercise.mode === 'time' && result.isFormCorrect ? 'good' : 'neutral';
+    // Только отжимания возвращают готовый цвет: красный означает текущее
+    // отклонение положения таза в проекции, а не медицинскую оценку.
+    const pushupLevel = { green: 'good', yellow: 'warning', red: 'danger' }[result.statusColor];
+    const level = currentExerciseId === 'pushup' && pushupLevel ? pushupLevel
+      : hasError || (currentExercise.mode === 'time' && !result.isFormCorrect)
+        ? 'warning' : currentExercise.mode === 'time' && result.isFormCorrect ? 'good' : 'neutral';
     return { key: `${currentExerciseId}:${level}:${text}`, level, text };
   }
   const errors = result.currentErrors;
@@ -1224,13 +1228,21 @@ function updateExerciseAnalysis(landmarks, frame) {
   } else {
     result = currentAnalyzer.update(landmarks);
   }
-  // Сначала сохраняем факты последнего кадра: он может сразу достичь цели
-  // и синхронно открыть итоги внутри колбэка MediaPipe.
-  workoutAnalytics.observe(result, { landmarks, frame, epoch: trackingEpoch, analyzer: currentAnalyzer });
+  // Предпросмотр на паузе показывает кадр, но не начинает попытку отжимания.
+  const pausedPushup = currentExerciseId === 'pushup' && frame?.pausedPreview;
+  if (pausedPushup) {
+    // Сохраняем подсветку именно этого кадра для Canvas, но не состояние FSM.
+    result = { ...result, previewSegments: currentAnalyzer.getHighlightedSegments() };
+    currentAnalyzer.resetTracking();
+    workoutAnalytics.cancelAttempt();
+  } else {
+    // Последний кадр может сразу достичь цели и синхронно открыть итоги.
+    workoutAnalytics.observe(result, { landmarks, frame, epoch: trackingEpoch, analyzer: currentAnalyzer });
+  }
   const isHold = currentExercise.mode === 'time';
   const metric = isHold ? result.activeHoldTime : result.repCount;
   const phase = isHold ? (result.isFormCorrect && !frame?.pausedPreview ? 'Удержание' : 'Пауза')
-    : PHASE_LABELS[result.currentPhase] ?? PHASE_LABELS.WAITING;
+    : pausedPushup ? 'Пауза' : PHASE_LABELS[result.currentPhase] ?? PHASE_LABELS.WAITING;
   updateWorkoutHUD(metric);
   if (phaseOutput.textContent !== phase) phaseOutput.textContent = phase;
   updateAdvice(result);
@@ -1271,7 +1283,7 @@ function drawPose(result, frame = null) {
 
   const landmarks = result.landmarks?.[0];
   // Передаём и отсутствие позы, чтобы автомат не засчитал повтор через потерянные кадры.
-  updateExerciseAnalysis(landmarks ?? null, frame);
+  const analysis = updateExerciseAnalysis(landmarks ?? null, frame);
   if (!workout.active || !landmarks) return;
 
   // X и Y нормированы по размеру кадра и могут выходить за его границы.
@@ -1299,7 +1311,8 @@ function drawPose(result, frame = null) {
 
   // Сегменты относятся к текущему кадру; текст ошибки удерживается отдельно.
   if (typeof currentAnalyzer.getHighlightedSegments === 'function') {
-    drawHighlightedSegments(landmarks, currentAnalyzer.getHighlightedSegments(), width, height, lineWidth);
+    const segments = analysis?.previewSegments ?? currentAnalyzer.getHighlightedSegments();
+    drawHighlightedSegments(landmarks, segments, width, height, lineWidth);
   }
 
   // Суставы рисуются поверх линий; тёмная обводка видна и на светлом видео.
@@ -1699,7 +1712,8 @@ video.addEventListener('play', () => {
   if (!isActiveFile()) return;
   cancelPausedPreview();
   invalidateFrameClock();
-  if (currentExercise.mode === 'time') currentAnalyzer.resetTracking();
+  if (currentExercise.mode === 'time' || currentExerciseId === 'pushup') currentAnalyzer.resetTracking();
+  if (currentExerciseId === 'pushup') workoutAnalytics.cancelAttempt();
   updateVideoControls();
   statusText.textContent = 'Видео готово';
   setNotice();
@@ -1710,8 +1724,9 @@ video.addEventListener('pause', () => {
   cancelPoseFrame();
   cancelPausedPreview();
   invalidateFrameClock();
-  if (currentExercise.mode === 'time') {
+  if (currentExercise.mode === 'time' || currentExerciseId === 'pushup') {
     currentAnalyzer.resetTracking();
+    if (currentExerciseId === 'pushup') workoutAnalytics.cancelAttempt();
     phaseOutput.textContent = 'Пауза';
   }
   updateVideoControls();
@@ -1735,8 +1750,9 @@ video.addEventListener('ended', () => {
   cancelPoseFrame();
   cancelPausedPreview();
   invalidateFrameClock();
-  if (currentExercise.mode === 'time') {
+  if (currentExercise.mode === 'time' || currentExerciseId === 'pushup') {
     currentAnalyzer.resetTracking();
+    if (currentExerciseId === 'pushup') workoutAnalytics.cancelAttempt();
     phaseOutput.textContent = 'Пауза';
   }
   updateVideoControls();

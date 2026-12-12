@@ -8,7 +8,8 @@ const ACTIVE_PHASES = Object.freeze({
   deadlift: ['HINGING', 'BOTTOM', 'RISING'],
   jumpingJacks: ['OPENING', 'OPEN', 'CLOSING'],
   gluteBridge: ['LIFTING', 'PEAK', 'TOP', 'LOWERING'],
-  pullup: ['PULLING', 'TOP', 'TURNAROUND', 'LOWERING']
+  pullup: ['PULLING', 'TOP', 'TURNAROUND', 'LOWERING'],
+  pushup: ['DESCENDING', 'BOTTOM', 'ASCENDING']
 });
 
 const COACH_TIPS = Object.freeze({
@@ -61,6 +62,13 @@ const COACH_TIPS = Object.freeze({
     'Неполная амплитуда снизу': 'Начинайте и завершайте повтор из подтверждённого положения виса.',
     'Недотяг сверху': 'Покажите обе руки и лицо; верхняя фаза оценивается приблизительно относительно кистей.',
     'Асимметрия тяги': 'Тяните обеими руками равномерно и убедитесь, что плечи и локти видны спереди.'
+  },
+  pushup: {
+    'Отжимайтесь глубже': 'Опускайтесь подконтрольно и в комфортной амплитуде; программный ориентир для зачёта — угол локтя не более 90°.',
+    'Не прогибайте таз (поясницу)': 'Поднимите таз ближе к линии плечо–лодыжка и проверьте боковой ракурс. Изгиб позвоночника по этим точкам не оценивается.',
+    'Опустите таз ниже': 'Опустите таз ближе к линии плечо–лодыжка, не форсируя положение; проверьте установку камеры.',
+    'Выпрямляйте руки вверху': 'Завершайте подъём подконтрольно, выпрямляя руки в комфортной амплитуде.',
+    'Проверьте линию тела': 'Проверьте линию плечо–таз–лодыжка и горизонтальность камеры. Оценка приблизительна.'
   }
 });
 
@@ -101,6 +109,7 @@ function hasMovementPoints(id, points, analyzer) {
     case 'gluteBridge': return side([11, 23, 25, 27], [12, 24, 26, 28]);
     case 'pullup': return has(11, 12, 13, 14, 15, 16)
       && (reliable(points[0]) || reliable(points[9]) || reliable(points[10]));
+    case 'pushup': return side([11, 13, 15, 23, 27], [12, 14, 16, 24, 28]);
     default: return false;
   }
 }
@@ -117,7 +126,7 @@ export class WorkoutAnalytics {
     this.flaggedReps = 0;
     this.unknownReps = 0;
     this.errorCounts = new Map();
-    this.pullupAttemptSequence = 0;
+    this.completedAttemptSequence = 0;
     this.holdPreviousFrame = null;
     this.holdObservedFrames = 0;
     this.confirmedWallMs = 0;
@@ -183,10 +192,12 @@ export class WorkoutAnalytics {
     }
 
     let outcome = null;
-    const pullupEvent = this.exerciseId === 'pullup' ? analyzer?.summaryAttempt : null;
-    if (pullupEvent && pullupEvent.sequence > this.pullupAttemptSequence) {
-      this.pullupAttemptSequence = pullupEvent.sequence;
-      outcome = { counted: pullupEvent.counted, errors: pullupEvent.errors };
+    // Отдельный снимок фиксирует и незасчитанные завершённые попытки,
+    // не смешивая их с ошибками следующего движения или текущего кадра.
+    const event = ['pullup', 'pushup'].includes(this.exerciseId) ? analyzer?.summaryAttempt : null;
+    if (event && event.sequence > this.completedAttemptSequence) {
+      this.completedAttemptSequence = event.sequence;
+      outcome = { counted: event.counted, errors: event.errors };
     } else if (increase) {
       outcome = { counted: true, errors: this.exerciseId === 'squat'
         ? [...(attempt?.errors ?? []), ...(result.currentErrors ?? [])] : result.currentErrors };
