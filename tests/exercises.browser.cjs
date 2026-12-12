@@ -38,7 +38,8 @@ const server = http.createServer((req, res) => {
     const options = { headless: true, args: ['--mute-audio'] };
     if (process.env.MOTION_CHROMIUM_PATH) options.executablePath = process.env.MOTION_CHROMIUM_PATH;
     if (process.env.MOTION_SPARTICUZ === '1') {
-      const sparticuz = require('@sparticuz/chromium').default;
+      const module = require('@sparticuz/chromium');
+      const sparticuz = module.default ?? module;
       options.executablePath = await sparticuz.executablePath();
       options.args.push(...sparticuz.args);
     }
@@ -79,6 +80,21 @@ const server = http.createServer((req, res) => {
         track.stop = () => { clearInterval(timer); stop(); };
         track.getSettings = () => ({ facingMode: 'user' });
         return stream;
+      };
+      window.__makePushup = (angle, body = 180) => {
+        const points = Array.from({ length: 33 }, () => ({ x: NaN, y: NaN, visibility: 0 }));
+        const shoulder = { x: 60, y: 90 }, ankle = { x: 260, y: 110 }, wrist = { x: 70, y: 190 };
+        const middle = (a, b, degrees, sign) => {
+          const dx = b.x - a.x, dy = b.y - a.y, span = Math.hypot(dx, dy);
+          const offset = span / 2 * Math.tan((180 - degrees) * Math.PI / 360);
+          return { x: (a.x + b.x) / 2 - sign * dy / span * offset,
+            y: (a.y + b.y) / 2 + sign * dx / span * offset };
+        };
+        for (const [id, point] of [[11, shoulder], [13, middle(shoulder, wrist, angle, -1)],
+          [15, wrist], [23, middle(shoulder, ankle, body, 1)], [27, ankle]]) {
+          points[id] = { x: point.x / 320, y: point.y / 240, visibility: 1, presence: 1 };
+        }
+        return points;
       };
       window.__makePose = (side) => {
         const points = Array.from({ length: 33 }, () => ({ x: NaN, y: NaN, visibility: 0 }));
@@ -134,7 +150,7 @@ const server = http.createServer((req, res) => {
         `HUD overlap ${JSON.stringify(screen)}: ${JSON.stringify(layout)}`);
     }
     const ids = ['squat', 'plank', 'sidePlank', 'bicepCurl', 'lunge', 'overheadPress',
-      'deadlift', 'jumpingJacks', 'gluteBridge', 'pullup'];
+      'deadlift', 'jumpingJacks', 'gluteBridge', 'pullup', 'pushup'];
     assert.deepEqual(await page.locator('.exercise-card').evaluateAll((cards) => cards.map((card) => card.dataset.exercise)), ids);
     assert.equal(await page.locator('#exercise-sheet svg, #exercise-sheet img, #exercise-sheet picture, #exercise-sheet canvas').count(), 0);
     assert.equal(await page.locator('.exercise-picker svg, .exercise-picker img, .exercise-picker picture, .exercise-picker canvas').count(), 0);
@@ -201,7 +217,8 @@ const server = http.createServer((req, res) => {
     const selectedBox = await page.locator('.exercise-card[data-exercise="squat"]').boundingBox();
     await page.mouse.move(selectedBox.x + selectedBox.width / 2, selectedBox.y + selectedBox.height / 2);
     await page.mouse.down();
-    await page.waitForTimeout(200);
+    await page.waitForFunction(() => Math.abs(new DOMMatrixReadOnly(getComputedStyle(
+      document.querySelector('.exercise-card[data-exercise="squat"]')).transform).a - 0.98) < 0.001);
     const pressedScale = await page.locator('.exercise-card[data-exercise="squat"]').evaluate((node) =>
       new DOMMatrixReadOnly(getComputedStyle(node).transform).a);
     assert.ok(Math.abs(pressedScale - 0.98) < 0.001, `отклик на нажатие: ${pressedScale}`);
@@ -211,11 +228,11 @@ const server = http.createServer((req, res) => {
     assert.equal(await page.locator('.exercise-card[data-exercise="plank"]').getAttribute('aria-checked'), 'true');
     assert.equal(await page.locator('#goal-unit').textContent(), 'СЕКУНДЫ');
     await page.keyboard.press('End');
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.exercise), 'pullup');
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.exercise), 'pushup');
     await page.keyboard.press('ArrowRight');
     assert.equal(await page.evaluate(() => document.activeElement.dataset.exercise), 'squat');
     await page.keyboard.press('ArrowLeft');
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.exercise), 'pullup');
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.exercise), 'pushup');
     await page.keyboard.press('Home');
     assert.equal(await page.evaluate(() => document.activeElement.dataset.exercise), 'squat');
     await page.keyboard.press('Escape');
@@ -286,8 +303,8 @@ const server = http.createServer((req, res) => {
         assert.ok(card.fontSize >= 11 && card.fontSize <= 12 && card.fontWeight >= 600 && card.spacing >= 0.5,
           `стиль бейджа ${JSON.stringify(screen)}: ${JSON.stringify(card)}`);
       }
-      await page.locator('.exercise-card[data-exercise="pullup"]').click();
-      assert.equal(await page.locator('#exercise-sheet-selection').textContent(), 'Подтягивания');
+      await page.locator('.exercise-card[data-exercise="pushup"]').click();
+      assert.equal(await page.locator('#exercise-sheet-selection').textContent(), 'Отжимания');
       assert.ok((await page.locator('.exercise-list').evaluate((list) => list.scrollTop)) > 0);
       await page.click('#exercise-sheet-done');
       await visible('#start-workout', screen);
@@ -332,6 +349,36 @@ const server = http.createServer((req, res) => {
     assert.equal(await page.locator('#results-reps').textContent(), '1');
     assert.equal(await page.locator('#results-goal').textContent(), 'из 1 с');
     assert.equal(await page.evaluate(() => window.__beeps), 1);
+
+    // Настоящие DOM и Canvas, но landmarks синтетические: повтор и замечание
+    // должны дойти до HUD, красной линии и итогов с автоматическим завершением.
+    await page.click('#new-workout');
+    await chooseExercise('pushup');
+    await page.locator('#custom-goal').fill('1');
+    await page.evaluate(() => { window.__pose = window.__makePushup(170); });
+    await page.click('#start-workout');
+    await page.waitForFunction(() => document.querySelector('#squat-phase').textContent === 'Верхняя точка');
+    await page.evaluate(() => { window.__pose = window.__makePushup(130, 140); });
+    await page.waitForFunction(() => document.querySelector('#squat-phase').textContent === 'Опускание'
+      && document.querySelector('#advice-banner').dataset.level === 'danger');
+    const redPixel = await page.evaluate(() => {
+      const canvas = document.querySelector('#overlay');
+      const a = window.__pose[11], b = window.__pose[23];
+      return [...canvas.getContext('2d').getImageData(Math.round((a.x + b.x) * canvas.width / 2),
+        Math.round((a.y + b.y) * canvas.height / 2), 1, 1).data];
+    });
+    assert.ok(redPixel[0] > 180 && redPixel[1] < 150 && redPixel[2] < 150 && redPixel[3] > 0,
+      `плечо–таз не выделен красным: ${redPixel}`);
+    await page.evaluate(() => { window.__pose = window.__makePushup(90, 140); });
+    await page.waitForFunction(() => document.querySelector('#squat-phase').textContent === 'Нижняя точка');
+    await page.evaluate(() => { window.__pose = window.__makePushup(120); });
+    await page.waitForFunction(() => document.querySelector('#squat-phase').textContent === 'Подъём');
+    await page.evaluate(() => { window.__pose = window.__makePushup(170); });
+    await page.waitForSelector('#workout-results[open]');
+    assert.equal(await page.locator('#results-reps').textContent(), '1');
+    assert.equal(await page.locator('#results-grade').textContent(), 'Много замечаний');
+    assert.match(await page.locator('#results-error-list').textContent(), /Не прогибайте таз/);
+    assert.equal(await page.evaluate(() => window.__beeps), 2);
 
     // Длинные ограничения других анализаторов сохраняются в тексте и не перекрывают HUD.
     for (const [id, text] of [['deadlift', 'Округление позвоночника'],

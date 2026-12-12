@@ -9,7 +9,7 @@ const expected = {
   squat: 'SquatAnalyzer', plank: 'PlankAnalyzer', sidePlank: 'SidePlankAnalyzer',
   bicepCurl: 'BicepCurlAnalyzer', lunge: 'LungeAnalyzer', overheadPress: 'OverheadPressAnalyzer',
   deadlift: 'DeadliftAnalyzer', jumpingJacks: 'JumpingJacksAnalyzer',
-  gluteBridge: 'GluteBridgeAnalyzer', pullup: 'PullUpAnalyzer'
+  gluteBridge: 'GluteBridgeAnalyzer', pullup: 'PullUpAnalyzer', pushup: 'PushUpAnalyzer'
 };
 
 const cardMetadata = {
@@ -22,7 +22,8 @@ const cardMetadata = {
   deadlift: ['Задняя цепь', 'Камера строго сбоку'],
   jumpingJacks: ['Всё тело', 'Камера спереди'],
   gluteBridge: ['Ягодицы', 'Камера строго сбоку'],
-  pullup: ['Спина', 'Камера спереди · видно лицо']
+  pullup: ['Спина', 'Камера спереди · видно лицо'],
+  pushup: ['Грудь/Трицепс', 'Камера сбоку']
 };
 
 test('фабрика создаёт независимый работающий экземпляр для каждого доступного упражнения', () => {
@@ -40,11 +41,11 @@ test('фабрика создаёт независимый работающий 
     assert.ok(EXERCISES[id].goals.includes(EXERCISES[id].defaultGoal));
     assert.equal(EXERCISES[id].mode === 'time', ['plank', 'sidePlank'].includes(id));
     assert.equal(EXERCISES[id].input === 'delta', ['plank', 'sidePlank'].includes(id));
-    assert.equal(EXERCISES[id].input === 'timestamp', ['jumpingJacks', 'pullup'].includes(id));
+    assert.equal(EXERCISES[id].input === 'timestamp', ['jumpingJacks', 'pullup', 'pushup'].includes(id));
   }
 });
 
-test('карточки соответствуют каталогу; отсутствующие отжимания и произвольные ключи отклоняются', async () => {
+test('карточки соответствуют каталогу; произвольные ключи отклоняются', async () => {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   assert.match(html, /<button class="exercise-select" id="exercise-select"/);
   assert.doesNotMatch(html, /<select[^>]*id="exercise-select"/);
@@ -65,7 +66,7 @@ test('карточки соответствуют каталогу; отсутс
   const sheet = html.match(/<dialog class="exercise-sheet"[\s\S]*?<\/dialog>/)?.[0];
   assert.ok(sheet);
   assert.doesNotMatch(sheet, /<(?:svg|img|picture|canvas)\b|\p{Extended_Pictographic}|\uFE0F/iu);
-  for (const id of ['pushup', '__proto__', 'constructor', '', 'not-exercise']) {
+  for (const id of ['__proto__', 'constructor', '', 'not-exercise']) {
     assert.throws(() => createAnalyzer(id), RangeError);
   }
 });

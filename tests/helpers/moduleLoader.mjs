@@ -9,7 +9,7 @@ export async function browserModuleUrls() {
   const files = [
     'analyzer.js', 'plankAnalyzer.js', 'sidePlankAnalyzer.js', 'bicepCurlAnalyzer.js',
     'lungeAnalyzer.js', 'overheadPressAnalyzer.js', 'deadliftAnalyzer.js',
-    'jumpingJacksAnalyzer.js', 'gluteBridgeAnalyzer.js', 'pullupAnalyzer.js'
+    'jumpingJacksAnalyzer.js', 'gluteBridgeAnalyzer.js', 'pullupAnalyzer.js', 'pushUpAnalyzer.js'
   ];
   const analyzerUrls = {};
   for (const file of files) {

@@ -30,7 +30,7 @@ async function run() {
     ['/analyzer.js', ['analyzer.js', 'text/javascript; charset=utf-8']],
     ...['exerciseFactory.js', 'workoutAnalytics.js', 'plankAnalyzer.js', 'sidePlankAnalyzer.js', 'bicepCurlAnalyzer.js',
       'lungeAnalyzer.js', 'overheadPressAnalyzer.js', 'deadliftAnalyzer.js', 'jumpingJacksAnalyzer.js',
-      'gluteBridgeAnalyzer.js', 'pullupAnalyzer.js'].map((file) => [`/${file}`, [file, 'text/javascript; charset=utf-8']]),
+      'gluteBridgeAnalyzer.js', 'pullupAnalyzer.js', 'pushUpAnalyzer.js'].map((file) => [`/${file}`, [file, 'text/javascript; charset=utf-8']]),
     ['/style.css', ['style.css', 'text/css; charset=utf-8']]
   ]);
   const server = http.createServer(async (request, response) => {
@@ -50,7 +50,8 @@ async function run() {
     if (process.env.MOTION_CHROMIUM_PATH) options.executablePath = process.env.MOTION_CHROMIUM_PATH;
     // В CI без системного Chrome можно передать MOTION_SPARTICUZ=1.
     if (process.env.MOTION_SPARTICUZ === '1') {
-      const serverlessChromium = require('@sparticuz/chromium').default;
+      const module = require('@sparticuz/chromium');
+      const serverlessChromium = module.default ?? module;
       options.executablePath = await serverlessChromium.executablePath();
       options.args = serverlessChromium.args;
     }

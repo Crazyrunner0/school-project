@@ -180,3 +180,50 @@ test('другие упражнения не получают приседаль
   assert.ok(strokes.every((stroke) => !['#ff4954', '#ffcf63'].includes(stroke.color)));
   assert.deepEqual(angleTexts, []);
 });
+
+test('отжимания: HUD использует статус анализатора, а Canvas выделяет только плечо–таз', () => {
+  deactivateWorkoutForTest();
+  selectExercise('pushup');
+  activateWorkoutForTest();
+  resetAdvice();
+  setConnectionsForTest([{ start: 11, end: 23 }, { start: 23, end: 27 }]);
+  const pose = Array.from({ length: 33 }, () => ({ x: NaN, y: NaN, visibility: 0 }));
+  const set = (index, x, y) => { pose[index] = { x, y, visibility: 1, presence: 1 }; };
+  set(11, 0.2, 0.4); set(13, 0.2, 0.55); set(15, 0.2, 0.7);
+  set(23, 0.5, 0.6); set(27, 0.8, 0.4);
+  strokes.length = 0;
+  angleTexts.length = 0;
+  drawPose({ landmarks: [pose] });
+  const red = strokes.filter((stroke) => stroke.color === '#ff4954');
+  assert.equal(red.length, 1);
+  assert.deepEqual(red[0].points, [['M', 0.2 * 640, 0.4 * 640], ['L', 0.5 * 640, 0.6 * 640]]);
+  assert.equal(shown().level, 'danger');
+  assert.match(shown().text, /Не прогибайте таз/);
+  assert.match(shown().text, /изгиб позвоночника.*не определяются/i);
+  assert.deepEqual(angleTexts, []);
+
+  // Единичный предпросмотр на паузе подсвечивает текущий кадр,
+  // но не оставляет его в состоянии незавершённого движения.
+  strokes.length = 0;
+  const previewTimestamp = performance.now() + 1;
+  drawPose({ landmarks: [pose] }, { pausedPreview: true, timestampMs: previewTimestamp });
+  assert.equal(strokes.filter((stroke) => stroke.color === '#ff4954').length, 1);
+  assert.equal(element('squat-phase').textContent, 'Пауза');
+  strokes.length = 0;
+  drawPose({ landmarks: [] }, { timestampMs: previewTimestamp + 1 });
+  assert.equal(strokes.filter((stroke) => stroke.color === '#ff4954').length, 0);
+});
+
+test('статус отжиманий соответствует green/yellow/red и красный прерывает жёлтое сообщение', () => {
+  assert.equal(chooseAdvice({ statusColor: 'green', currentErrors: [], feedbackMessage: 'Продолжайте.' }).level, 'good');
+  assert.equal(chooseAdvice({ statusColor: 'yellow', currentErrors: [], feedbackMessage: 'Подготовка.' }).level, 'warning');
+  assert.equal(chooseAdvice({ statusColor: 'red', currentErrors: ['Таз'], feedbackMessage: 'Поправьте положение.' }).level, 'danger');
+  resetAdvice();
+  updateAdvice({ statusColor: 'yellow', currentErrors: [], feedbackMessage: 'Подготовка.' }, 100);
+  updateAdvice({ statusColor: 'red', currentErrors: ['Таз'], feedbackMessage: 'Поправьте положение.' }, 200);
+  assert.equal(shown().level, 'danger');
+  updateAdvice({ statusColor: 'green', currentErrors: [], feedbackMessage: 'Продолжайте.' }, 1999);
+  assert.equal(shown().level, 'danger');
+  updateAdvice({ statusColor: 'green', currentErrors: [], feedbackMessage: 'Продолжайте.' }, 2000);
+  assert.equal(shown().level, 'good');
+});
