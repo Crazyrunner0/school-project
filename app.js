@@ -2,6 +2,7 @@ import { findAngle, findVerticalAngle } from './geometry.js';
 import { SQUAT_ERROR, SQUAT_PHASE } from './analyzer.js';
 import { EXERCISES, createAnalyzer } from './exerciseFactory.js';
 import { WorkoutAnalytics, scoreCategory } from './workoutAnalytics.js';
+import { createDebugTelemetry } from './debugTelemetry.js';
 
 // Версия WASM должна совпадать с версией ESM-модуля в importmap файла index.html.
 // Модель Lite меньше и быстрее остальных вариантов Pose Landmarker.
@@ -19,6 +20,9 @@ const video = document.getElementById('camera');
 const canvas = document.getElementById('overlay');
 const context = canvas.getContext('2d');
 const cameraView = document.getElementById('camera-view');
+const debugOverlay = document.getElementById('debug-overlay');
+const debugToggle = document.getElementById('debug-toggle');
+const debugData = document.getElementById('debug-data');
 const controls = document.getElementById('controls');
 const interfaceRoot = document.getElementById('interface');
 const sourceLabel = document.getElementById('source-label');
@@ -169,8 +173,22 @@ let trackingEpoch = 0;
 let lastProcessedTimestamp = -1;
 let lastHoldFrameTime = null;
 const pendingFrames = new Set();
+const buildDebugTelemetry = createDebugTelemetry();
+
+// Только отображение: реальные состояние/счётчик читаются из анализатора,
+// а дополнительные 2D-углы явно помечены как диагностические.
+function updateDebugOverlay({ landmarks = null, result = null, frame = null, hold = null,
+  message = 'Ожидание кадра' } = {}) {
+  const text = buildDebugTelemetry({
+    exerciseId: currentExerciseId, exercise: currentExercise, analyzer: currentAnalyzer,
+    landmarks, result, frame, hold, width: canvas.width, height: canvas.height, message
+  });
+  if (debugData.textContent !== text) debugData.textContent = text;
+}
 
 function setWorkoutInterface(active) {
+  debugOverlay.hidden = !active;
+  if (active) updateDebugOverlay();
   finishButton.hidden = !active;
   topbar.dataset.workout = active ? 'active' : 'idle';
   controls.dataset.workout = active ? 'active' : 'idle';
@@ -286,8 +304,8 @@ function configureExerciseInterface() {
   activeExercise.title = currentExercise.label;
   analysisPanel.setAttribute('aria-label', `Анализ упражнения: ${currentExercise.label}`);
   analysisPanel.dataset.exercise = currentExerciseId;
-  // Длинный текст других автоматов можно прокрутить с клавиатуры и на телефоне.
-  adviceBanner.tabIndex = currentExerciseId === 'squat' ? -1 : 0;
+  // Любую длинную подсказку можно прокрутить с клавиатуры и на телефоне.
+  adviceBanner.tabIndex = 0;
   squatViewControl.hidden = currentExerciseId !== 'squat';
   phaseOutput.textContent = PHASE_LABELS.WAITING;
   updateWorkoutHUD(0);
@@ -307,6 +325,7 @@ function selectExercise(exerciseId) {
   }
   invalidateFrameClock();
   configureExerciseInterface();
+  updateDebugOverlay({ message: 'Ожидание кадра нового упражнения' });
   return true;
 }
 
@@ -691,6 +710,13 @@ function setTrackingState(nextState, message = '') {
   analysisPanel.hidden = nextState !== 'running' || !workout.active;
   poseNotice.textContent = message;
   poseNotice.hidden = !message;
+  if (workout.active) {
+    const debugStates = {
+      idle: 'Источник остановлен', loading: 'Загрузка модели',
+      running: 'Ожидание кадра', error: message || 'Ошибка анализа'
+    };
+    updateDebugOverlay({ message: debugStates[nextState] });
+  }
   if (sourceMode === 'file' && fileReady) updateVideoControls();
 }
 
@@ -731,6 +757,7 @@ function stopPoseLoop() {
   phaseOutput.textContent = PHASE_LABELS.WAITING;
   resetAdvice();
   analysisPanel.hidden = true;
+  updateDebugOverlay({ message: 'Источник остановлен' });
 }
 
 function releaseSource() {
@@ -761,6 +788,7 @@ function resetAnalysisSession() {
   updateWorkoutHUD(0);
   phaseOutput.textContent = PHASE_LABELS.WAITING;
   resetAdvice();
+  updateDebugOverlay({ message: 'Новый подход: ожидание кадра' });
 }
 
 function stopCamera() {
@@ -783,6 +811,7 @@ function syncCanvasSize() {
     invalidateFrameClock();
     canvas.width = videoWidth;
     canvas.height = videoHeight;
+    updateDebugOverlay({ message: 'Размер кадра изменён: ожидание нового кадра' });
   }
 }
 
@@ -1102,22 +1131,16 @@ const ADVICE = {
   deep: { key: 'deep', level: 'good', priority: 0.5, text: 'Целевая глубина достигнута!' },
   almostDeep: { key: 'almost-deep', level: 'warning', text: 'В следующий раз чуть глубже, если комфортно.' },
   shallow: { key: 'shallow', level: 'danger', text: 'Недостаточная глубина приседания.' },
-  previousShallow: { key: 'previous-shallow', level: 'warning', text: 'В прошлом повторе глубина была недостаточной.' },
+  previousShallow: { key: 'previous-shallow', level: 'warning', text: 'В прошлой попытке глубина была недостаточной.' },
   back: { key: 'back', level: 'danger', priority: 3, text: 'Слишком сильный наклон корпуса.' },
   knees: { key: 'knees', level: 'warning', text: 'Не сводите колени внутрь — направляйте их к стопам.' },
   pastToe: { key: 'past-toe', level: 'warning', text: 'Колено впереди носка: проверьте положение и ракурс.' }
-};
-const FILE_ADVICE_TEXT = {
-  waiting: 'Человек должен стоять прямо для начала отсчёта.',
-  'no-pose': 'В кадре должны быть видны таз, колени и лодыжки.',
-  'missing-front': 'В кадре должны быть видны колени и лодыжки.',
-  'missing-side': 'В кадре должны быть видны стопы и пятки.'
 };
 let displayedAdvice = null;
 let adviceShownAt = 0;
 
 function adviceText(advice) {
-  return sourceMode === 'file' ? FILE_ADVICE_TEXT[advice.key] ?? advice.text : advice.text;
+  return advice.text;
 }
 
 function chooseAdvice(result) {
@@ -1134,6 +1157,12 @@ function chooseAdvice(result) {
         ? 'warning' : currentExercise.mode === 'time' && result.isFormCorrect ? 'good' : 'neutral';
     return { key: `${currentExerciseId}:${level}:${text}`, level, text };
   }
+  const advice = chooseSquatAdvice(result);
+  // Цвет и приоритет задаются HUD, но текст берём из результата анализатора.
+  return { ...advice, text: result.feedbackMessage || advice.text };
+}
+
+function chooseSquatAdvice(result) {
   const errors = result.currentErrors;
   if (errors.includes(SQUAT_ERROR.BACK_LEAN)) return ADVICE.back;
   if (errors.includes(SQUAT_ERROR.SHALLOW)) return ADVICE.shallow;
@@ -1169,7 +1198,11 @@ function renderAdvice(advice, now) {
 
 function updateAdvice(result, now = performance.now()) {
   const next = chooseAdvice(result);
-  if (displayedAdvice?.key === next.key) return; // Не продлеваем таймер каждым кадром.
+  if (displayedAdvice?.key === next.key) {
+    // Обновляем реальный текст, не продлевая минимальную длительность показа.
+    if (displayedAdvice.text !== next.text) renderAdvice(next, adviceShownAt);
+    return;
+  }
 
   if (displayedAdvice) {
     const currentStyle = ADVICE_STYLES[displayedAdvice.level];
@@ -1191,26 +1224,31 @@ function resetAdvice() {
     ? adviceText(ADVICE.waiting) : currentExercise.initialAdvice;
 }
 
-// Файловой планке передаём интервалы медиавремени, живой — performance.now().
-// В паузе/на seek обрабатывается только предпросмотр с нулевым интервалом.
+// Для камеры и файла используем реальные монотонные часы, а не медиавремя.
+// Медиавремя нужно лишь для обнаружения скачков при воспроизведении файла.
 function holdDeltaSeconds(frame) {
-  if (!frame || frame.pausedPreview) {
+  if (!frame || frame.pausedPreview || !Number.isFinite(frame.wallTimeMs)
+      || (frame.sourceMode === 'file' && !Number.isFinite(frame.videoTime))) {
     lastHoldFrameTime = null;
     return 0;
   }
-  const now = frame.sourceMode === 'file' ? frame.videoTime : frame.wallTimeMs / 1000;
-  if (!Number.isFinite(now)) {
-    lastHoldFrameTime = null;
-    return 0;
+  const previous = lastHoldFrameTime;
+  const delta = previous ? (frame.wallTimeMs - previous.wallTimeMs) / 1000 : 0;
+  let discontinuity = previous && (frame.sourceMode !== previous.sourceMode || !Number.isFinite(delta) || delta < 0);
+  if (previous && frame.sourceMode === 'file') {
+    const mediaDelta = frame.videoTime - previous.videoTime;
+    const rate = Number.isFinite(frame.playbackRate) && frame.playbackRate > 0 ? frame.playbackRate : 1;
+    // События seek/Loop сбрасывают часы отдельно. Это дополнительная
+    // консервативная защита, если браузер не прислал событие скачка.
+    const maxMediaGap = Math.max(currentAnalyzer.maxFrameGapSeconds, Math.max(0, delta) * rate + 0.25);
+    discontinuity ||= mediaDelta < 0 || mediaDelta > maxMediaGap;
   }
-  const delta = lastHoldFrameTime === null ? 0 : now - lastHoldFrameTime;
-  if (!Number.isFinite(delta) || delta < 0) {
-    // Даже небольшой скачок назад не должен повторно начислить тот же участок.
+  if (discontinuity) {
     lastHoldFrameTime = null;
     currentAnalyzer.resetTracking();
     return 0;
   }
-  lastHoldFrameTime = now;
+  lastHoldFrameTime = { wallTimeMs: frame.wallTimeMs, videoTime: frame.videoTime, sourceMode: frame.sourceMode };
   return delta;
 }
 
@@ -1219,8 +1257,20 @@ function updateExerciseAnalysis(landmarks, frame) {
   if (!workout.active) return null;
   currentAnalyzer.setFrameSize(canvas.width, canvas.height);
   let result;
+  let hold = null;
   if (currentExercise.input === 'delta') {
-    result = currentAnalyzer.update(landmarks, holdDeltaSeconds(frame));
+    const delta = holdDeltaSeconds(frame);
+    // Читаем состояние после holdDeltaSeconds: при обратном скачке оно уже сброшено.
+    const previousFormCorrect = currentAnalyzer.previousFormCorrect;
+    const previousSupportSide = currentAnalyzer.previousSupportSide ?? null;
+    const previousHoldTime = currentAnalyzer.activeHoldTime;
+    result = currentAnalyzer.update(landmarks, delta);
+    hold = {
+      delta, previousFormCorrect, previousSupportSide,
+      currentSupportSide: currentAnalyzer.previousSupportSide ?? null,
+      maxFrameGapSeconds: currentAnalyzer.maxFrameGapSeconds,
+      increment: result.activeHoldTime - previousHoldTime
+    };
     // Предпросмотр на паузе не подтверждает начало последующего удержания.
     if (frame?.pausedPreview) currentAnalyzer.resetTracking();
   } else if (currentExercise.input === 'timestamp') {
@@ -1246,6 +1296,8 @@ function updateExerciseAnalysis(landmarks, frame) {
   updateWorkoutHUD(metric);
   if (phaseOutput.textContent !== phase) phaseOutput.textContent = phase;
   updateAdvice(result);
+  // До возможного завершения подхода: даже последний кадр проходит через overlay.
+  updateDebugOverlay({ landmarks, result, frame, hold });
   if (workout.goal !== null && metric >= workout.goal) finishWorkout('goal');
   return result;
 }
@@ -1281,9 +1333,11 @@ function drawPose(result, frame = null) {
   const height = canvas.height;
   context.clearRect(0, 0, width, height);
 
-  const landmarks = result.landmarks?.[0];
-  // Передаём и отсутствие позы, чтобы автомат не засчитал повтор через потерянные кадры.
-  const analysis = updateExerciseAnalysis(landmarks ?? null, frame);
+  // MediaPipe возвращает массив людей. Анализируем только первого; отсутствие
+  // человека обязательно передаём как null, чтобы прервать отслеживание.
+  const firstPose = result?.landmarks?.[0];
+  const landmarks = Array.isArray(firstPose) && firstPose.length ? firstPose : null;
+  const analysis = updateExerciseAnalysis(landmarks, frame);
   if (!workout.active || !landmarks) return;
 
   // X и Y нормированы по размеру кадра и могут выходить за его границы.
@@ -1348,6 +1402,7 @@ function resetPartialTracking() {
   lastVideoTime = -1;
   context?.clearRect(0, 0, canvas.width, canvas.height);
   resetAdvice();
+  updateDebugOverlay({ message: 'Перемотка / сброс отслеживания' });
 }
 
 function processPoseFrame(force = false) {
@@ -1374,6 +1429,7 @@ function processPoseFrame(force = false) {
     wallTimeMs,
     sourceMode,
     videoTime: video.currentTime,
+    playbackRate: video.playbackRate,
     pausedPreview: sourceMode === 'file' && (video.paused || video.ended)
   };
   const ticket = { timestamp };
@@ -1714,6 +1770,7 @@ video.addEventListener('play', () => {
   invalidateFrameClock();
   if (currentExercise.mode === 'time' || currentExerciseId === 'pushup') currentAnalyzer.resetTracking();
   if (currentExerciseId === 'pushup') workoutAnalytics.cancelAttempt();
+  updateDebugOverlay({ message: 'Воспроизведение: ожидание кадра' });
   updateVideoControls();
   statusText.textContent = 'Видео готово';
   setNotice();
@@ -1729,6 +1786,7 @@ video.addEventListener('pause', () => {
     if (currentExerciseId === 'pushup') workoutAnalytics.cancelAttempt();
     phaseOutput.textContent = 'Пауза';
   }
+  updateDebugOverlay({ message: 'Видео на паузе' });
   updateVideoControls();
 });
 video.addEventListener('seeking', () => {
@@ -1755,6 +1813,7 @@ video.addEventListener('ended', () => {
     if (currentExerciseId === 'pushup') workoutAnalytics.cancelAttempt();
     phaseOutput.textContent = 'Пауза';
   }
+  updateDebugOverlay({ message: 'Видео закончилось' });
   updateVideoControls();
 });
 video.addEventListener('timeupdate', () => {
@@ -1770,6 +1829,16 @@ video.addEventListener('error', () => {
   setState('error', 'Не удалось декодировать видео. Попробуйте другой файл.');
 });
 
+debugToggle.addEventListener('click', () => {
+  const expanded = debugToggle.getAttribute('aria-expanded') !== 'true';
+  debugToggle.setAttribute('aria-expanded', String(expanded));
+  debugOverlay.dataset.expanded = String(expanded);
+  debugData.hidden = !expanded;
+  if (!expanded) {
+    debugOverlay.scrollTop = 0;
+    debugOverlay.scrollLeft = 0;
+  }
+});
 switchButton.addEventListener('click', switchCamera);
 exerciseSelect.addEventListener('click', openExerciseSheet);
 exerciseSheetClose.addEventListener('click', () => closeExerciseSheet());

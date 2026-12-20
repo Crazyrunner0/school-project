@@ -317,6 +317,12 @@ const server = http.createServer((req, res) => {
     await page.click('#start-workout');
     await page.waitForFunction(() => document.querySelector('#squat-phase').textContent === 'Удержание');
     await page.waitForFunction(() => Number(document.querySelector('#rep-count').textContent) >= 1, null, { timeout: 6000 });
+    const plankDebug = await page.locator('#debug-data').textContent();
+    assert.match(plankDebug, /Exercise: Планка \(plank\)/);
+    assert.match(plankDebug, /State \/ Phase: — \(для удержания FSM нет\)/);
+    assert.match(plankDebug, /Raw Reps: — \(таймер\)/);
+    assert.match(plankDebug, /Hold: [1-9]\d*(?:\.\d+)? s/);
+    assert.match(plankDebug, /Hold reason: начислено/);
     assert.equal(await page.locator('#squat-view-control').isVisible(), false);
     assert.equal(await page.locator('#exercise-select').isDisabled(), true);
     assert.equal(await page.locator('.exercise-card[data-exercise="lunge"]').isDisabled(), true);
@@ -355,10 +361,10 @@ const server = http.createServer((req, res) => {
     await page.click('#new-workout');
     await chooseExercise('pushup');
     await page.locator('#custom-goal').fill('1');
-    await page.evaluate(() => { window.__pose = window.__makePushup(170); });
+    await page.evaluate(() => { window.__pose = window.__makePushup(146); });
     await page.click('#start-workout');
     await page.waitForFunction(() => document.querySelector('#squat-phase').textContent === 'Верхняя точка');
-    await page.evaluate(() => { window.__pose = window.__makePushup(130, 140); });
+    await page.evaluate(() => { window.__pose = window.__makePushup(134, 140); });
     await page.waitForFunction(() => document.querySelector('#squat-phase').textContent === 'Опускание'
       && document.querySelector('#advice-banner').dataset.level === 'danger');
     const redPixel = await page.evaluate(() => {
@@ -369,11 +375,11 @@ const server = http.createServer((req, res) => {
     });
     assert.ok(redPixel[0] > 180 && redPixel[1] < 150 && redPixel[2] < 150 && redPixel[3] > 0,
       `плечо–таз не выделен красным: ${redPixel}`);
-    await page.evaluate(() => { window.__pose = window.__makePushup(90, 140); });
+    await page.evaluate(() => { window.__pose = window.__makePushup(95, 140); });
     await page.waitForFunction(() => document.querySelector('#squat-phase').textContent === 'Нижняя точка');
     await page.evaluate(() => { window.__pose = window.__makePushup(120); });
     await page.waitForFunction(() => document.querySelector('#squat-phase').textContent === 'Подъём');
-    await page.evaluate(() => { window.__pose = window.__makePushup(170); });
+    await page.evaluate(() => { window.__pose = window.__makePushup(146); });
     await page.waitForSelector('#workout-results[open]');
     assert.equal(await page.locator('#results-reps').textContent(), '1');
     assert.equal(await page.locator('#results-grade').textContent(), 'Много замечаний');
@@ -419,6 +425,8 @@ const server = http.createServer((req, res) => {
     await page.click('#video-play');
     await page.waitForFunction(() => document.querySelector('#camera').paused &&
       document.querySelector('#squat-phase').textContent === 'Пауза');
+    assert.match(await page.locator('#debug-data').textContent(), /Hold reason: Видео на паузе/);
+    assert.match(await page.locator('#debug-data').textContent(), /Angles: —/);
     const holdSeconds = () => page.locator('#rep-progress-fill').evaluate((node) => parseFloat(node.style.width) * 60 / 100);
     const beforePause = await holdSeconds();
     for (const screen of screens) await assertActiveLayout(screen);
@@ -430,12 +438,33 @@ const server = http.createServer((req, res) => {
     await page.waitForTimeout(200); // единичный предпросмотр на паузе
     assert.ok(Math.abs(await holdSeconds() - beforePause) < 0.001);
     assert.equal(await page.locator('#squat-phase').textContent(), 'Пауза');
+    assert.match(await page.locator('#debug-data').textContent(), /пауза \/ предпросмотр; время не начисляется/);
+    const resumedAt = await page.evaluate(() => performance.now());
     await page.click('#video-play');
     await page.waitForFunction(() => document.querySelector('#camera').currentTime > 0.7, null, { timeout: 8000 });
     await page.click('#video-play');
+    const resumeWallSeconds = await page.evaluate((start) => (performance.now() - start) / 1000, resumedAt);
     const afterResume = await holdSeconds();
-    assert.ok(afterResume > beforePause && afterResume - beforePause < 0.8,
-      `пауза или seek добавили лишнее время: ${beforePause} → ${afterResume}`);
+    assert.ok(afterResume > beforePause && afterResume - beforePause <= resumeWallSeconds + 0.05,
+      `пауза или seek добавили лишнее время: ${beforePause} → ${afterResume}, прошло ${resumeWallSeconds} с`);
+
+    // При 2× медиавремя идёт примерно вдвое быстрее, но таймер считает реальные секунды.
+    await page.evaluate(() => {
+      const video = document.querySelector('#camera');
+      video.currentTime = 0.1;
+      video.playbackRate = 2;
+    });
+    await page.waitForFunction(() => !document.querySelector('#camera').seeking);
+    await page.waitForTimeout(200);
+    const beforeFast = await holdSeconds();
+    const mediaStart = await page.locator('#camera').evaluate((video) => video.currentTime);
+    await page.click('#video-play');
+    await page.waitForFunction(() => document.querySelector('#camera').currentTime > 1.4, null, { timeout: 8000 });
+    await page.click('#video-play');
+    const mediaEnd = await page.locator('#camera').evaluate((video) => video.currentTime);
+    const added = await holdSeconds() - beforeFast;
+    assert.ok(added > 0.15 && added < (mediaEnd - mediaStart) * 0.8,
+      `удержание должно зависеть от реального времени, а не медиавремени: ${added} / ${mediaEnd - mediaStart}`);
     await page.click('#finish-workout');
     assert.equal(await page.locator('#results-metric-label').textContent(), 'УДЕРЖАНИЕ, СЕК');
     assert.deepEqual(errors, []);

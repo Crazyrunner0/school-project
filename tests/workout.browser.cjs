@@ -112,7 +112,7 @@ const server = http.createServer((req, res) => {
     await page.goto(address);
     const open = (selector) => page.waitForSelector(`${selector}[open]`);
     const tracking = () => page.waitForFunction(() => document.querySelector('#tracking-status').textContent === 'АНАЛИЗ АКТИВЕН');
-    async function feedExercise(angles = [175, 130, 90, 94, 120, 175]) {
+    async function feedExercise(angles = [146, 134, 95, 110, 146]) {
       for (const angle of angles) {
         const oldCount = await page.evaluate((value) => window.__setAngle(value), angle);
         await page.waitForFunction((previous) => window.__detections > previous, oldCount, { timeout: 5000 });
@@ -184,7 +184,63 @@ const server = http.createServer((req, res) => {
     assert.equal(await page.locator('[data-goal="15"]').getAttribute('aria-pressed'), 'true');
     await page.click('#start-workout');
     await tracking();
+    // Debug Overlay работает в реальном DOM поверх canvas, но не зеркалируется.
+    await page.waitForFunction(() => document.querySelector('#debug-data').textContent.includes('Frame: поза отсутствует'));
+    const debugStyle = await page.locator('#debug-overlay').evaluate((node) => {
+      const css = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      const header = document.querySelector('.topbar').getBoundingClientRect();
+      return { open: node.dataset.expanded === 'true', color: css.color, background: css.backgroundColor, font: css.fontFamily,
+        size: css.fontSize, transform: css.transform, bottom: rect.bottom, headerTop: header.top,
+        ariaHidden: Boolean(node.closest('[aria-hidden="true"]')) };
+    });
+    assert.equal(debugStyle.open, true);
+    assert.equal(debugStyle.color, 'rgb(0, 255, 102)');
+    assert.match(debugStyle.background, /^rgba\(0, 0, 0, 0\./);
+    assert.match(debugStyle.font, /monospace/i);
+    assert.equal(debugStyle.size, '12px');
+    assert.equal(debugStyle.transform, 'none');
+    assert.ok(debugStyle.bottom <= debugStyle.headerTop && !debugStyle.ariaHidden);
+    const oldDetections = await page.evaluate(() => window.__setAngle(175));
+    await page.waitForFunction((previous) => window.__detections > previous &&
+      document.querySelector('#debug-data').textContent.includes('Knee FSM avg: 175.0°'), oldDetections);
+    const debugText = await page.locator('#debug-data').textContent();
+    assert.match(debugText, /State \/ Phase: STANDING/);
+    assert.match(debugText, /Raw Reps: 0/);
+    assert.match(debugText, /Visibility \/ Presence/);
+    assert.match(debugText, /Hip L\/R/);
+    await page.click('#debug-toggle');
+    assert.equal(await page.locator('#debug-toggle').getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('#debug-data').isVisible(), false);
+    const previous = await page.evaluate(() => window.__setAngle(130));
+    await page.waitForFunction((value) => window.__detections > value &&
+      document.querySelector('#debug-data').textContent.includes('Knee FSM avg: 130.0°'), previous);
+    await page.click('#debug-toggle');
+    assert.equal(await page.locator('#debug-toggle').getAttribute('aria-expanded'), 'true');
     for (const screen of screens) { await page.setViewportSize(screen); await activeLayout(screen); }
+    await page.setViewportSize({ width: 280, height: 568 });
+    const compactDebug = await page.locator('#debug-overlay').evaluate((node) => {
+      node.scrollLeft = 0;
+      const panel = node.getBoundingClientRect();
+      const pre = node.querySelector('pre').getBoundingClientRect();
+      node.scrollLeft = node.scrollWidth;
+      return { height: panel.height, client: node.clientWidth, width: node.scrollWidth, left: node.scrollLeft,
+        preTop: pre.top, preBottom: pre.bottom, preLeft: pre.left, panelTop: panel.top, panelBottom: panel.bottom,
+        panelRight: panel.right, whiteSpace: getComputedStyle(node.querySelector('pre')).whiteSpace };
+    });
+    assert.ok(compactDebug.height <= 18 && compactDebug.width > compactDebug.client && compactDebug.left > 0,
+      `компактная телеметрия не прокручивается: ${JSON.stringify(compactDebug)}`);
+    assert.ok(compactDebug.preTop >= compactDebug.panelTop && compactDebug.preBottom <= compactDebug.panelBottom &&
+      compactDebug.preLeft < compactDebug.panelRight, `данные не видны в компактной панели: ${JSON.stringify(compactDebug)}`);
+    assert.equal(compactDebug.whiteSpace, 'nowrap');
+    await page.locator('#debug-overlay').evaluate((node) => { node.scrollLeft = 0; node.focus(); });
+    await page.keyboard.press('ArrowRight');
+    await page.waitForFunction(() => document.querySelector('#debug-overlay').scrollLeft > 0);
+    await page.locator('#debug-overlay').evaluate((node) => { node.scrollLeft = 0; });
+    await page.click('#debug-toggle');
+    assert.equal(await page.locator('#debug-toggle').getAttribute('aria-expanded'), 'false');
+    await page.click('#debug-toggle');
+    assert.equal(await page.locator('#debug-toggle').getAttribute('aria-expanded'), 'true');
     await page.setViewportSize(screens[0]);
     assert.equal(await page.locator('#rep-target').textContent(), '/ 15');
     assert.equal(await page.locator('#rep-progress').getAttribute('aria-valuemax'), '15');
@@ -272,6 +328,13 @@ const server = http.createServer((req, res) => {
     assert.equal(await page.locator('#rep-target').textContent(), '∞');
     assert.equal(await page.locator('#rep-progress').isHidden(), true);
     await feedExercise([175, 130, 110, 114, 140, 175]);
+    assert.equal(await page.locator('#rep-count').textContent(), '0', 'недосед не считается повтором');
+    await page.waitForFunction(() => document.querySelector('#squat-feedback').textContent.includes('Повтор не засчитан'));
+    // Реальная длинная подсказка не должна перекрывать HUD даже на маленьких экранах.
+    assert.equal(await page.locator('#advice-banner').getAttribute('tabindex'), '0');
+    for (const screen of screens) { await page.setViewportSize(screen); await activeLayout(screen); }
+    await page.setViewportSize(screens[0]);
+    await feedExercise();
     await feedExercise();
     await page.waitForFunction(() => document.querySelector('#rep-count').textContent === '2');
     await page.locator('#videoFileInput').setInputFiles(fixture);
@@ -287,9 +350,9 @@ const server = http.createServer((req, res) => {
     assert.equal(await page.locator('#results-reps').textContent(), '2');
     assert.equal(await page.locator('#results-goal').textContent(), 'без цели');
     assert.equal(await page.evaluate(() => window.__audioStarts), 2, 'ручное завершение не добавляет сигнал');
-    assert.equal(await page.locator('#results-score-value').textContent(), '50');
-    assert.equal(await page.locator('#results-grade').textContent(), 'Много замечаний');
-    assert.equal(await page.locator('#results-clean').textContent(), '1 / 2');
+    assert.equal(await page.locator('#results-score-value').textContent(), '100');
+    assert.equal(await page.locator('#results-grade').textContent(), 'Отличная форма');
+    assert.equal(await page.locator('#results-clean').textContent(), '2 / 2');
     assert.match(await page.locator('#results-error-list').textContent(), /Недостаточная глубина приседания.*1 попытка/);
     assert.match(await page.locator('#results-coach').textContent(), /комфортной амплитуде/);
 

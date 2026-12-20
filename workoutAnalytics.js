@@ -184,7 +184,7 @@ export class WorkoutAnalytics {
       if (this.exerciseId === 'squat') {
         // В приседаниях ошибки кадра не накапливаются автоматом. Временный
         // недосед может исчезнуть при более глубоком продолжении, поэтому его
-        // учитываем только в кадре завершения повтора.
+        // учитываем только в кадре завершения попытки.
         for (const error of result.currentErrors ?? []) {
           if (error !== this.squatShallow || increase) attempt.errors.add(error);
         }

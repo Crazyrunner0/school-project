@@ -22,5 +22,8 @@ export async function browserModuleUrls() {
     factorySource = factorySource.replace(`'./${file}'`, `'${url}'`);
   }
   const analyticsUrl = toUrl(await readFile(new URL('workoutAnalytics.js', root), 'utf8'));
-  return { geometryUrl, analyzerUrl: analyzerUrls['analyzer.js'], factoryUrl: toUrl(factorySource), analyticsUrl };
+  const debugSource = (await readFile(new URL('debugTelemetry.js', root), 'utf8'))
+    .replace("'./geometry.js'", `'${geometryUrl}'`);
+  return { geometryUrl, analyzerUrl: analyzerUrls['analyzer.js'], factoryUrl: toUrl(factorySource),
+    analyticsUrl, debugUrl: toUrl(debugSource) };
 }

@@ -31,6 +31,10 @@ test('findAngle: не вычисляет угол для нулевого век
   assert.equal(findAngle(p, p, { x: 1, y: 0 }), null);
   assert.equal(findAngle({ x: 1, y: 0 }, p, p), null);
   assert.equal(findAngle(null, p, p), null);
+  assert.equal(findAngle(undefined, p, { x: 1, y: 0 }), null);
+  assert.equal(findAngle({ x: 1, y: 0 }, null, p), null);
+  assert.equal(findAngle({ x: 1, y: 0 }, p, undefined), null);
+  assert.equal(findAngle(), null);
   assert.equal(findAngle({ x: NaN, y: 0 }, p, { x: 1, y: 0 }), null);
   assert.equal(findAngle({ x: 1, y: 0, z: Infinity }, { x: 0, y: 0, z: 0 }, { x: 1, y: 1, z: 0 }), null);
   assert.equal(findAngle({ x: 1, y: 0, z: 1 }, p, { x: 1, y: 1, z: 0 }), null);
