@@ -18,17 +18,24 @@ export const PUSHUP_ERROR = Object.freeze({
   BODY_ALIGNMENT: 'Проверьте линию тела'
 });
 
+// Временные подсказки и неполные данные не являются ошибками повтора.
+export const PUSHUP_WARNING = Object.freeze({
+  SHORT_TOP: PUSHUP_ERROR.SHORT_TOP,
+  HEEL_NOT_VISIBLE: 'Пятка не видна; ориентир по лодыжке'
+});
+
 const SIDES = Object.freeze({
-  left: { shoulder: 11, elbow: 13, wrist: 15, hip: 23, ankle: 27 },
-  right: { shoulder: 12, elbow: 14, wrist: 16, hip: 24, ankle: 28 }
+  left: { shoulder: 11, elbow: 13, wrist: 15, hip: 23, ankle: 27, heel: 29 },
+  right: { shoulder: 12, elbow: 14, wrist: 16, hip: 24, ankle: 28, heel: 30 }
 });
 const MIN_VISIBILITY = 0.5;
 const TOP_ANGLE = 145;
 const DESCENDING_ANGLE = 135;
 const BOTTOM_ANGLE = 100;
-const STRAIGHT_ANGLE = 160;
-const SAG_ANGLE = 150;
+const SAG_ANGLE = 145;
 const HIGH_HIP_ANGLE = 195;
+const ERROR_CONFIRM_FRAMES = 6;
+const ANGLE_EPSILON = 1e-9;
 const SHORT_TOP_ANGLE = TOP_ANGLE;
 const REVERSAL = 3;
 const PLATEAU_RANGE = 2;
@@ -60,35 +67,38 @@ function measureSide(landmarks, side, width, height) {
   const elbow = get('elbow');
   const wrist = get('wrist');
   const hip = get('hip');
+  const heel = get('heel');
   const ankle = get('ankle');
-  const points = [shoulder, elbow, wrist, hip, ankle];
+  // Пятка — основной ориентир. Лодыжка позволяет продолжить подсчёт при
+  // перекрытии стопы, но не подтверждает чистоту положения корпуса.
+  const bodyReference = heel ? 'heel' : 'ankle';
+  const foot = heel || ankle;
+  const points = [shoulder, elbow, wrist, hip, foot];
   if (points.some((point) => !point)) return null;
 
   const elbowAngle = findAngle(shoulder, elbow, wrist);
-  const bodyAngle = findAngle(shoulder, hip, ankle);
+  const bodyAngle = findAngle(shoulder, hip, foot);
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const torsoLength = distance(shoulder, hip);
-  const dx = ankle.x - shoulder.x;
-  const dy = ankle.y - shoulder.y;
+  const dx = foot.x - shoulder.x;
+  const dy = foot.y - shoulder.y;
   const span = Math.hypot(dx, dy);
   const shortSide = Math.min(width, height);
   // Совпадающие или очень маленькие сегменты и почти вертикальная поза
   // дают неустойчивые углы и не подтверждают боковой вид отжиманий.
   if (elbowAngle === null || bodyAngle === null || span < shortSide * MIN_BODY_SPAN_RATIO
-      || [torsoLength, distance(hip, ankle), distance(shoulder, elbow), distance(elbow, wrist)]
+      || [torsoLength, distance(hip, foot), distance(shoulder, elbow), distance(elbow, wrist)]
         .some((length) => length < shortSide * MIN_SEGMENT_RATIO)
       || Math.abs(dx) < span * MIN_HORIZONTAL_RATIO) return null;
-  // Таз должен находиться между плечом и лодыжкой хотя бы приблизительно.
   const projection = ((hip.x - shoulder.x) * dx + (hip.y - shoulder.y) * dy) / (span * span);
   if (projection < -0.2 || projection > 1.2) return null;
 
-  // findAngle даёт 0–180°. Если таз выше линии плечо–лодыжка, используем
+  // findAngle даёт 0–180°. Если таз выше линии плечо–пятка, используем
   // 360° минус этот угол. Нормировка по знаку X сохраняет смысл при зеркале.
-  // Ось Y считается направленной вниз: для интерпретации нужна ровная камера.
   const cross = dx * (hip.y - shoulder.y) - dy * (hip.x - shoulder.x);
   const directedBodyAngle = cross * Math.sign(dx) < 0 ? 360 - bodyAngle : bodyAngle;
   const meanVisibility = points.reduce((sum, point) => sum + point.visibility, 0) / points.length;
-  return { side, indices, elbowAngle, bodyAngle, directedBodyAngle, meanVisibility, torsoLength };
+  return { side, indices, elbowAngle, directedBodyAngle, bodyReference, meanVisibility, torsoLength };
 }
 
 // Явно фронтальный ракурс приблизительно отбраковываем, если видны обе
@@ -105,17 +115,15 @@ function looksNonSide(landmarks, pose, width, height) {
       > pose.torsoLength * MAX_PROFILE_SPAN_RATIO + EPSILON;
 }
 
-function postureErrors(pose) {
-  if (pose.directedBodyAngle < SAG_ANGLE - EPSILON) return [PUSHUP_ERROR.HIP_SAG];
-  if (pose.directedBodyAngle > HIGH_HIP_ANGLE + EPSILON) return [PUSHUP_ERROR.HIP_HIGH];
-  if (pose.bodyAngle < STRAIGHT_ANGLE - EPSILON) return [PUSHUP_ERROR.BODY_ALIGNMENT];
-  return [];
+function postureError(pose) {
+  if (pose.directedBodyAngle < SAG_ANGLE - ANGLE_EPSILON) return PUSHUP_ERROR.HIP_SAG;
+  if (pose.directedBodyAngle > HIGH_HIP_ANGLE + ANGLE_EPSILON) return PUSHUP_ERROR.HIP_HIGH;
+  return null;
 }
 
 function errorMessage(errors) {
-  if (errors.includes(PUSHUP_ERROR.HIP_SAG)) return `${PUSHUP_ERROR.HIP_SAG}. Поднимите таз ближе к линии плечо–лодыжка.`;
+  if (errors.includes(PUSHUP_ERROR.HIP_SAG)) return `${PUSHUP_ERROR.HIP_SAG}. Поднимите таз ближе к линии плечо–пятка.`;
   if (errors.includes(PUSHUP_ERROR.HIP_HIGH)) return `${PUSHUP_ERROR.HIP_HIGH}. Сохраняйте комфортную линию тела.`;
-  if (errors.includes(PUSHUP_ERROR.BODY_ALIGNMENT)) return `${PUSHUP_ERROR.BODY_ALIGNMENT}: плечо, таз и лодыжка должны оставаться ближе к одной линии.`;
   if (errors.includes(PUSHUP_ERROR.SHORT_TOP)) return `${PUSHUP_ERROR.SHORT_TOP}.`;
   if (errors.includes(PUSHUP_ERROR.SHALLOW)) return `${PUSHUP_ERROR.SHALLOW} в комфортной амплитуде.`;
   return '';
@@ -155,7 +163,12 @@ export class PushUpAnalyzer {
     this.activeSide = null;
     this.sideLocked = false;
     this.attempt = null;
+    this.minimumElbowAngle = 180;
+    this.postureError = null;
+    this.postureFrames = 0;
+    this.lastBodyReference = null;
     this.highlightedPoints = [];
+    this.debugMeasurements = null;
   }
 
   reset() {
@@ -173,14 +186,27 @@ export class PushUpAnalyzer {
     return [{ start: this.highlightedPoints[0], end: this.highlightedPoints[1], level: 'danger' }];
   }
 
-  finishAttempt(counted, errors) {
+  getDebugMeasurements() {
+    return this.debugMeasurements;
+  }
+
+  finishAttempt(counted) {
+    const errors = Object.freeze([...this.attempt.errors]);
+    const warnings = Object.freeze([...this.attempt.warnings].filter((warning) => !this.attempt.errors.has(warning)));
     const snapshot = Object.freeze({
       sequence: ++this.summaryAttemptSequence,
       counted,
-      errors: Object.freeze([...new Set(errors)])
+      minimumAngle: this.attempt.minAngle,
+      errors,
+      warnings,
+      isClean: !counted ? null : errors.length ? false : this.attempt.missing ? null : true
     });
     this.summaryAttempt = snapshot;
     this.attempt = null;
+    this.minimumElbowAngle = 180;
+    this.postureError = null;
+    this.postureFrames = 0;
+    this.lastBodyReference = null;
     this.sideLocked = false;
     return snapshot;
   }
@@ -226,7 +252,10 @@ export class PushUpAnalyzer {
         repCount: this.repCount,
         currentPhase: this.currentPhase,
         currentErrors: [],
-        feedbackMessage: `Покажите сбоку плечо, локоть, кисть, таз и лодыжку одной стороны. ${LIMITATION}`,
+        currentWarnings: [],
+        isClean: null,
+        measurementReliable: false,
+        feedbackMessage: `Покажите сбоку плечо, локоть, кисть, таз и пятку одной стороны. ${LIMITATION}`,
         statusColor: 'yellow',
         highlightedPoints: []
       };
@@ -237,6 +266,9 @@ export class PushUpAnalyzer {
         repCount: this.repCount,
         currentPhase: this.currentPhase,
         currentErrors: [],
+        currentWarnings: [],
+        isClean: null,
+        measurementReliable: false,
         feedbackMessage: `Поверните камеру сбоку и покажите тело целиком. ${LIMITATION}`,
         statusColor: 'yellow',
         highlightedPoints: []
@@ -244,12 +276,31 @@ export class PushUpAnalyzer {
     }
     this.activeSide = pose.side;
     if (this.currentPhase === PUSHUP_PHASE.TOP) this.sideLocked = true;
-    const frameErrors = postureErrors(pose);
-    this.highlightedPoints = frameErrors.includes(PUSHUP_ERROR.HIP_SAG)
-      ? [pose.indices.shoulder, pose.indices.hip] : [];
-    if (this.attempt) frameErrors.forEach((error) => this.attempt.errors.add(error));
-
     const angle = pose.elbowAngle;
+    const starting = this.currentPhase === PUSHUP_PHASE.TOP && angle < DESCENDING_ANGLE;
+    if (starting || this.lastBodyReference !== pose.bodyReference) {
+      // Нельзя склеивать кадры до повтора или разные ориентиры стопы.
+      this.postureError = null;
+      this.postureFrames = 0;
+    }
+    this.lastBodyReference = pose.bodyReference;
+    this.debugMeasurements = { elbowAngle: angle, directedBodyAngle: pose.directedBodyAngle,
+      bodyReference: pose.bodyReference, side: pose.side };
+    const currentPosture = pose.bodyReference === 'heel' ? postureError(pose) : null;
+    if (currentPosture && currentPosture === this.postureError) this.postureFrames += 1;
+    else {
+      this.postureError = currentPosture;
+      this.postureFrames = currentPosture ? 1 : 0;
+    }
+    const frameErrors = this.postureFrames >= ERROR_CONFIRM_FRAMES ? [currentPosture] : [];
+    const frameWarnings = pose.bodyReference === 'ankle' ? [PUSHUP_WARNING.HEEL_NOT_VISIBLE] : [];
+    this.highlightedPoints = frameErrors.length ? [pose.indices.shoulder, pose.indices.hip] : [];
+    if (this.attempt) {
+      frameErrors.forEach((error) => this.attempt.errors.add(error));
+      frameWarnings.forEach((warning) => this.attempt.warnings.add(warning));
+      if (pose.bodyReference !== 'heel') this.attempt.missing = true;
+    }
+
     let completed = null;
     let cooldownBlocked = false;
     let shortTopPlateau = false;
@@ -259,82 +310,91 @@ export class PushUpAnalyzer {
         this.sideLocked = true;
       }
     } else if (this.currentPhase === PUSHUP_PHASE.TOP) {
-      // Между 135° и 145° оставляем гистерезис, чтобы дрожание не начинало попытку.
-      if (angle < DESCENDING_ANGLE) {
+      if (starting) {
+        this.minimumElbowAngle = angle;
         this.attempt = { minAngle: angle, maxAscent: null, plateauAngle: null, plateauSince: null,
-          reachedBottom: angle < BOTTOM_ANGLE, errors: new Set(frameErrors) };
+          reachedBottom: angle <= BOTTOM_ANGLE + ANGLE_EPSILON,
+          errors: new Set(frameErrors), warnings: new Set(frameWarnings), missing: pose.bodyReference !== 'heel' };
         this.currentPhase = this.attempt.reachedBottom ? PUSHUP_PHASE.BOTTOM : PUSHUP_PHASE.DESCENDING;
       }
-    } else if (this.currentPhase === PUSHUP_PHASE.DESCENDING) {
+    } else {
+      // Экстремум обновляется и при спуске, и внизу, и во время подъёма.
       this.attempt.minAngle = Math.min(this.attempt.minAngle, angle);
-      if (angle < BOTTOM_ANGLE) {
-        this.attempt.reachedBottom = true;
-        this.attempt.errors.delete(PUSHUP_ERROR.SHALLOW);
-        this.currentPhase = PUSHUP_PHASE.BOTTOM;
-      } else if (angle >= this.attempt.minAngle + REVERSAL - EPSILON) {
-        this.attempt.errors.add(PUSHUP_ERROR.SHALLOW);
-        this.attempt.maxAscent = angle;
-        this.currentPhase = PUSHUP_PHASE.ASCENDING;
+      this.minimumElbowAngle = this.attempt.minAngle;
+      const hadBottom = this.attempt.reachedBottom;
+      if (angle <= BOTTOM_ANGLE + ANGLE_EPSILON) this.attempt.reachedBottom = true;
+      if (this.currentPhase === PUSHUP_PHASE.DESCENDING) {
+        if (this.attempt.reachedBottom) {
+          this.currentPhase = PUSHUP_PHASE.BOTTOM;
+        } else if (angle >= this.attempt.minAngle + REVERSAL - EPSILON) {
+          this.attempt.maxAscent = angle;
+          this.currentPhase = PUSHUP_PHASE.ASCENDING;
+        }
+      } else if (this.currentPhase === PUSHUP_PHASE.BOTTOM) {
+        if (angle >= this.attempt.minAngle + REVERSAL - EPSILON) {
+          this.attempt.maxAscent = angle;
+          this.currentPhase = PUSHUP_PHASE.ASCENDING;
+        }
+      } else if (this.currentPhase === PUSHUP_PHASE.ASCENDING) {
+        if (!hadBottom && this.attempt.reachedBottom) {
+          // Углубление возможно и после прежнего неглубокого разворота.
+          this.currentPhase = PUSHUP_PHASE.BOTTOM;
+          this.attempt.maxAscent = null;
+          this.attempt.plateauAngle = null;
+          this.attempt.plateauSince = null;
+        } else {
+          this.attempt.maxAscent = Math.max(this.attempt.maxAscent, angle);
+        }
       }
-    } else if (this.currentPhase === PUSHUP_PHASE.BOTTOM) {
-      this.attempt.minAngle = Math.min(this.attempt.minAngle, angle);
-      if (angle >= this.attempt.minAngle + REVERSAL - EPSILON) {
-        this.attempt.maxAscent = angle;
-        this.currentPhase = PUSHUP_PHASE.ASCENDING;
-      }
-    } else if (this.currentPhase === PUSHUP_PHASE.ASCENDING) {
-      this.attempt.maxAscent = Math.max(this.attempt.maxAscent, angle);
     }
 
     if (this.currentPhase === PUSHUP_PHASE.ASCENDING) {
-      // Плато и разворот приблизительно подтверждают незавершённый подъём.
-      // Временная остановка не становится итоговой ошибкой, если подъём продолжен.
       if (this.attempt.plateauAngle === null || Math.abs(angle - this.attempt.plateauAngle) > PLATEAU_RANGE) {
         this.attempt.plateauAngle = angle;
         this.attempt.plateauSince = timestampMs;
       }
       shortTopPlateau = angle <= SHORT_TOP_ANGLE
         && timestampMs - this.attempt.plateauSince >= PLATEAU_MS;
+      if (shortTopPlateau) this.attempt.warnings.add(PUSHUP_WARNING.SHORT_TOP);
       if (angle > TOP_ANGLE) {
-        cooldownBlocked = this.attempt.reachedBottom && this.lastRepTimestampMs !== null
+        // Окончательно определяем глубину только по минимуму при возврате наверх.
+        const shallow = this.attempt.minAngle > BOTTOM_ANGLE + ANGLE_EPSILON;
+        if (shallow) this.attempt.errors.add(PUSHUP_ERROR.SHALLOW);
+        cooldownBlocked = !shallow && this.lastRepTimestampMs !== null
           && timestampMs - this.lastRepTimestampMs < COOLDOWN_MS;
-        const counted = this.attempt.reachedBottom && !cooldownBlocked;
+        const counted = !shallow && !cooldownBlocked;
         if (counted) {
           this.repCount += 1;
           this.lastRepTimestampMs = timestampMs;
         }
-        completed = this.finishAttempt(counted, this.attempt.errors);
+        completed = this.finishAttempt(counted);
         this.currentPhase = PUSHUP_PHASE.TOP;
       } else if (this.attempt.maxAscent - angle >= REVERSAL - EPSILON) {
         if (!this.attempt.reachedBottom && angle < DESCENDING_ANGLE) {
-          // Неглубокий разворот можно исправить, продолжив тот же спуск.
-          this.attempt.minAngle = Math.min(this.attempt.minAngle, angle);
           this.attempt.maxAscent = null;
           this.attempt.plateauAngle = null;
           this.attempt.plateauSince = null;
-          this.attempt.errors.delete(PUSHUP_ERROR.SHALLOW);
           shortTopPlateau = false;
-          if (angle < BOTTOM_ANGLE) {
-            this.attempt.reachedBottom = true;
-            this.currentPhase = PUSHUP_PHASE.BOTTOM;
-          } else {
-            this.currentPhase = PUSHUP_PHASE.DESCENDING;
-          }
+          this.currentPhase = PUSHUP_PHASE.DESCENDING;
         } else {
-          // После достигнутого низа новый спуск без верха завершает попытку.
+          // Новый спуск после достигнутого низа без полного верха завершает попытку.
           if (this.attempt.maxAscent <= SHORT_TOP_ANGLE) this.attempt.errors.add(PUSHUP_ERROR.SHORT_TOP);
-          completed = this.finishAttempt(false, this.attempt.errors);
+          completed = this.finishAttempt(false);
           this.currentPhase = PUSHUP_PHASE.WAITING;
         }
       }
     }
 
-    // Ошибки положения показываем по текущему кадру, но в итог попытки
-    // передаём все замечания, которые были замечены во время движения.
-    const liveAttemptErrors = this.attempt?.errors.has(PUSHUP_ERROR.SHALLOW) ? [PUSHUP_ERROR.SHALLOW] : [];
-    if (shortTopPlateau && !completed) liveAttemptErrors.push(PUSHUP_ERROR.SHORT_TOP);
-    const errors = [...new Set([...frameErrors, ...(completed?.errors ?? liveAttemptErrors)])];
-    let message = errorMessage(frameErrors) || errorMessage(errors);
+    const currentErrors = [...new Set([...frameErrors, ...(completed?.errors ?? [])])];
+    const currentWarnings = [...new Set([...frameWarnings,
+      ...(shortTopPlateau && !completed ? [PUSHUP_WARNING.SHORT_TOP] : []), ...(completed?.warnings ?? [])])]
+      .filter((warning) => !currentErrors.includes(warning));
+    let message = errorMessage(currentErrors);
+    if (!message && currentWarnings.includes(PUSHUP_WARNING.HEEL_NOT_VISIBLE)) {
+      message = 'Пятка не видна: положение тела ориентировочно измеряется по лодыжке, чистота не подтверждена.';
+    } else if (!message && currentWarnings.includes(PUSHUP_WARNING.SHORT_TOP)) {
+      message = `${PUSHUP_WARNING.SHORT_TOP}.`;
+    }
     if (completed) {
       const outcome = completed.counted ? 'Повтор засчитан.' : cooldownBlocked
         ? 'Повтор не засчитан: между зачётами нужно не менее 0,8 секунды.'
@@ -351,12 +411,15 @@ export class PushUpAnalyzer {
       };
       message = notes[this.currentPhase];
     }
-    const statusColor = this.highlightedPoints.length ? 'red'
-      : errors.length || cooldownBlocked || this.currentPhase === PUSHUP_PHASE.WAITING ? 'yellow' : 'green';
+    const statusColor = currentErrors.length ? 'red'
+      : currentWarnings.length || cooldownBlocked || this.currentPhase === PUSHUP_PHASE.WAITING ? 'yellow' : 'green';
     return {
       repCount: this.repCount,
       currentPhase: this.currentPhase,
-      currentErrors: errors,
+      currentErrors,
+      currentWarnings,
+      isClean: completed?.isClean ?? null,
+      measurementReliable: pose.bodyReference === 'heel',
       feedbackMessage: `${message} ${LIMITATION}`,
       statusColor,
       highlightedPoints: [...this.highlightedPoints]

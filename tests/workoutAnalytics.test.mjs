@@ -196,3 +196,23 @@ test('округление не переносит долю через гран�
   stats.cleanReps = 3; stats.flaggedReps = 2;
   assert.equal(scoreCategory(stats.snapshot(1000, 5).scorePercent).label, 'Требует внимания');
 });
+
+test('итоговый снимок отделяет мягкие предупреждения от ошибок и неизвестной чистоты', () => {
+  const stats = new WorkoutAnalytics('squat', 'reps');
+  const analyzer = { summaryAttempt: null };
+  const soft = 'Небольшой наклон корпуса';
+  stats.observe({ ...sample('DESCENDING', 0), currentWarnings: [soft] }, { landmarks: pose(), analyzer });
+  analyzer.summaryAttempt = { sequence: 1, counted: true, errors: [], warnings: [soft], isClean: true };
+  stats.observe({ ...sample('STANDING', 1), currentWarnings: [soft], isClean: true }, { landmarks: pose(), analyzer });
+  stats.observe({ ...sample('DESCENDING', 1), currentWarnings: [soft] }, { landmarks: pose(), analyzer });
+  analyzer.summaryAttempt = { sequence: 2, counted: true, errors: [], warnings: [soft], isClean: null };
+  stats.observe({ ...sample('STANDING', 2), currentWarnings: [soft], isClean: null }, { landmarks: pose(), analyzer });
+  stats.observe(sample('STANDING', 2), { landmarks: pose(), analyzer }); // событие не дублируется
+  const result = stats.snapshot(3000, 2);
+  assert.equal(result.cleanReps, 1);
+  assert.equal(result.flaggedReps, 0);
+  assert.equal(result.unknownReps, 1);
+  assert.equal(result.assessedReps, 1);
+  assert.equal(result.scorePercent, 100);
+  assert.deepEqual(result.errors, []);
+});

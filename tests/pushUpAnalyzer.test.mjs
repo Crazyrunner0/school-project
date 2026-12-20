@@ -9,14 +9,14 @@ const geometry = await readFile(new URL('../geometry.js', import.meta.url));
 const geometryUrl = `data:text/javascript;base64,${geometry.toString('base64')}`;
 const source = (await readFile(new URL('../pushUpAnalyzer.js', import.meta.url), 'utf8'))
   .replace("'./geometry.js'", `'${geometryUrl}'`);
-const { PushUpAnalyzer, PUSHUP_PHASE: PHASE, PUSHUP_ERROR: ERROR } =
+const { PushUpAnalyzer, PUSHUP_PHASE: PHASE, PUSHUP_ERROR: ERROR, PUSHUP_WARNING: WARNING } =
   await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
 // Сначала строим углы в пикселях, а затем нормируем отдельно по ширине и высоте.
 function makePose({ angle = 170, body = 180, side = 'left', mirrored = false,
   width = 1000, height = 600, visibility = 1, shiftX = 0, shiftY = 0 } = {}) {
   const points = Array.from({ length: 33 }, () => ({ x: NaN, y: NaN, visibility: 0 }));
-  const ids = side === 'left' ? [11, 13, 15, 23, 27] : [12, 14, 16, 24, 28];
+  const ids = side === 'left' ? [11, 13, 15, 23, 27, 29] : [12, 14, 16, 24, 28, 30];
   const shoulder = { x: 200, y: 240 };
   const ankle = { x: 800, y: 300 };
   const wrist = { x: 220, y: 420 };
@@ -28,7 +28,7 @@ function makePose({ angle = 170, body = 180, side = 'left', mirrored = false,
   };
   const elbow = midpointWithAngle(shoulder, wrist, angle, -1);
   const hip = midpointWithAngle(shoulder, ankle, body, 1);
-  for (const [index, point] of ids.map((id, i) => [id, [shoulder, elbow, wrist, hip, ankle][i]])) {
+  for (const [index, point] of ids.map((id, i) => [id, [shoulder, elbow, wrist, hip, ankle, ankle][i]])) {
     const x = point.x + shiftX;
     points[index] = { x: (mirrored ? width - x : x) / width, y: (point.y + shiftY) / height,
       visibility, presence: visibility };
@@ -39,7 +39,7 @@ function makePose({ angle = 170, body = 180, side = 'left', mirrored = false,
 function both(left = {}, right = {}) {
   const a = makePose({ side: 'left', ...left });
   const b = makePose({ side: 'right', shiftX: 8, ...right });
-  for (const index of [12, 14, 16, 24, 28]) a[index] = b[index];
+  for (const index of [12, 14, 16, 24, 28, 30]) a[index] = b[index];
   return a;
 }
 const analyzer = (options = {}) => new PushUpAnalyzer({ videoWidth: 1000, videoHeight: 600, ...options });
@@ -55,8 +55,8 @@ function fullRep(instance, start = 0, options = {}) {
 test('контракт результата и полный автомат TOP → DESCENDING → BOTTOM → ASCENDING → TOP', () => {
   const pushup = analyzer();
   let result = feed(pushup, {}, 0);
-  assert.deepEqual(Object.keys(result), ['repCount', 'currentPhase', 'currentErrors', 'feedbackMessage',
-    'statusColor', 'highlightedPoints']);
+  assert.deepEqual(Object.keys(result), ['repCount', 'currentPhase', 'currentErrors', 'currentWarnings',
+    'isClean', 'measurementReliable', 'feedbackMessage', 'statusColor', 'highlightedPoints']);
   assert.equal(result.currentPhase, PHASE.TOP);
   assert.equal(result.statusColor, 'green');
   assert.match(result.feedbackMessage, /изгиб позвоночника и контакт с полом не определяются/i);
@@ -67,6 +67,8 @@ test('контракт результата и полный автомат TOP �
   assert.equal(result.currentPhase, PHASE.TOP);
   assert.equal(result.repCount, 1);
   assert.deepEqual(result.currentErrors, []);
+  assert.equal(result.isClean, true);
+  assert.equal(pushup.minimumElbowAngle, 180);
   assert.match(result.feedbackMessage, /Повтор засчитан/);
   for (const time of [500, 600, 700]) assert.equal(feed(pushup, {}, time).repCount, 1);
 });
@@ -87,18 +89,23 @@ test('верх строго больше 145°, начало спуска стр
   assert.equal(feed(pushup, { angle: 134.99 }, 400).currentPhase, PHASE.DESCENDING);
 });
 
-for (const bottom of [99.99, 100, 100.01, 110]) {
-  test(`нижняя точка строго меньше 100°: ${bottom}°`, () => {
+for (const bottom of [92, 99.99, 100, 100.01, 110]) {
+  test(`глубина по минимуму и включительная граница 100°: ${bottom}°`, () => {
     const pushup = analyzer();
     feed(pushup, {}, 0);
     const low = feed(pushup, { angle: bottom }, 100);
-    assert.equal(low.currentPhase, bottom < 100 ? PHASE.BOTTOM : PHASE.DESCENDING);
+    assert.equal(low.currentPhase, bottom <= 100 ? PHASE.BOTTOM : PHASE.DESCENDING);
+    assert.ok(!low.currentErrors.includes(ERROR.SHALLOW));
+    assert.equal(low.isClean, null);
     const up = feed(pushup, { angle: 130 }, 200);
-    assert.equal(up.currentErrors.includes(ERROR.SHALLOW), bottom >= 100);
+    assert.ok(!up.currentErrors.includes(ERROR.SHALLOW));
     const result = feed(pushup, {}, 300);
-    assert.equal(result.repCount, bottom < 100 ? 1 : 0);
-    assert.equal(result.currentErrors.includes(ERROR.SHALLOW), bottom >= 100);
-    if (bottom >= 100) assert.match(result.feedbackMessage, /Отжимайтесь глубже.*не засчитан/i);
+    assert.equal(result.repCount, bottom <= 100 ? 1 : 0);
+    assert.equal(result.currentErrors.includes(ERROR.SHALLOW), bottom > 100);
+    assert.equal(result.isClean, bottom <= 100 ? true : null);
+    assert.ok(Math.abs(pushup.summaryAttempt.minimumAngle - bottom) < 1e-8);
+    assert.equal(pushup.minimumElbowAngle, 180);
+    if (bottom > 100) assert.match(result.feedbackMessage, /Отжимайтесь глубже.*не засчитан/i);
   });
 }
 
@@ -125,7 +132,7 @@ test('неглубокий разворот можно исправить до �
   const pushup = analyzer();
   feed(pushup, {}, 0);
   feed(pushup, { angle: 110 }, 100);
-  assert.ok(feed(pushup, { angle: 120 }, 200).currentErrors.includes(ERROR.SHALLOW));
+  assert.ok(!feed(pushup, { angle: 120 }, 200).currentErrors.includes(ERROR.SHALLOW));
   const low = feed(pushup, { angle: 99 }, 300);
   assert.equal(low.currentPhase, PHASE.BOTTOM);
   assert.ok(!low.currentErrors.includes(ERROR.SHALLOW));
@@ -133,16 +140,18 @@ test('неглубокий разворот можно исправить до �
   assert.deepEqual(pushup.summaryAttempt.errors, []);
 });
 
-test('недостаточная глубина выявляется только при начале подъёма, а не на пути вниз', () => {
+test('недостаточная глубина выявляется только по минимуму при возврате наверх', () => {
   const pushup = analyzer();
   feed(pushup, {}, 0);
   const down = feed(pushup, { angle: 110 }, 100);
   assert.ok(!down.currentErrors.includes(ERROR.SHALLOW));
   const up = feed(pushup, { angle: 115 }, 200);
   assert.equal(up.currentPhase, PHASE.ASCENDING);
-  assert.ok(up.currentErrors.includes(ERROR.SHALLOW));
-  assert.match(up.feedbackMessage, /Отжимайтесь глубже/);
-  assert.equal(feed(pushup, {}, 300).repCount, 0);
+  assert.ok(!up.currentErrors.includes(ERROR.SHALLOW));
+  const finish = feed(pushup, {}, 300);
+  assert.ok(finish.currentErrors.includes(ERROR.SHALLOW));
+  assert.match(finish.feedbackMessage, /Отжимайтесь глубже/);
+  assert.equal(finish.repCount, 0);
 });
 
 test('разворот на 145° или ниже без полного верха предупреждает и не засчитывается', () => {
@@ -166,26 +175,36 @@ test('плато 600 мс не выше 145° даёт временную под
   feed(pushup, {}, 0);
   feed(pushup, { angle: 80 }, 100);
   feed(pushup, { angle: 120 }, 200);
-  assert.ok(!feed(pushup, { angle: 120 }, 799).currentErrors.includes(ERROR.SHORT_TOP));
-  assert.ok(feed(pushup, { angle: 120 }, 800).currentErrors.includes(ERROR.SHORT_TOP));
-  assert.ok(!feed(pushup, { angle: 130 }, 850).currentErrors.includes(ERROR.SHORT_TOP));
-  assert.equal(feed(pushup, {}, 900).repCount, 1);
+  assert.ok(!feed(pushup, { angle: 120 }, 799).currentWarnings.includes(WARNING.SHORT_TOP));
+  const pause = feed(pushup, { angle: 120 }, 800);
+  assert.ok(pause.currentWarnings.includes(WARNING.SHORT_TOP));
+  assert.ok(!pause.currentErrors.includes(ERROR.SHORT_TOP));
+  assert.equal(pause.statusColor, 'yellow');
+  assert.ok(!feed(pushup, { angle: 130 }, 850).currentWarnings.includes(WARNING.SHORT_TOP));
+  const finish = feed(pushup, {}, 900);
+  assert.equal(finish.repCount, 1);
+  assert.equal(finish.isClean, true);
+  assert.equal(finish.statusColor, 'yellow');
+  assert.ok(finish.currentWarnings.includes(WARNING.SHORT_TOP));
   assert.deepEqual(pushup.summaryAttempt.errors, []);
   assert.equal(stats.snapshot(1000, 1).cleanReps, 1);
 });
 
 for (const [body, expected] of [
-  [140, ERROR.HIP_SAG], [149.99, ERROR.HIP_SAG], [150, ERROR.BODY_ALIGNMENT],
-  [155, ERROR.BODY_ALIGNMENT], [159.99, ERROR.BODY_ALIGNMENT], [160, null],
-  [170, null], [180, null], [195, null], [195.01, ERROR.HIP_HIGH], [210, ERROR.HIP_HIGH]
+  [140, ERROR.HIP_SAG], [144.99, ERROR.HIP_SAG], [145, null],
+  [150, null], [158, null], [160, null], [180, null], [195, null],
+  [195.01, ERROR.HIP_HIGH], [210, ERROR.HIP_HIGH]
 ]) {
-  test(`ориентированный угол таза ${body}°: ${expected ?? 'без замечания'}`, () => {
+  test(`ориентированный угол плечо–таз–пятка ${body}°: ${expected ?? 'допустим'}`, () => {
     for (const mirrored of [false, true]) {
       const pushup = analyzer();
-      const result = feed(pushup, { body, mirrored }, 0);
-      assert.deepEqual(result.currentErrors, expected ? [expected] : [], `${body}, mirrored=${mirrored}`);
-      assert.equal(result.statusColor, expected === ERROR.HIP_SAG ? 'red' : expected ? 'yellow' : 'green');
-      if (expected === ERROR.HIP_SAG) {
+      let result;
+      for (let frame = 0; frame < 6; frame++) {
+        result = feed(pushup, { body, mirrored }, frame * 100);
+        assert.deepEqual(result.currentErrors, frame === 5 && expected ? [expected] : [], `${body}, frame=${frame}`);
+      }
+      assert.equal(result.statusColor, expected ? 'red' : 'green');
+      if (expected) {
         assert.deepEqual(result.highlightedPoints, [11, 23]);
         assert.deepEqual(pushup.getHighlightedSegments(), [{ start: 11, end: 23, level: 'danger' }]);
       } else {
@@ -202,7 +221,8 @@ test('голова слева или справа, обе стороны и ра
       const pushup = analyzer({ videoWidth: width, videoHeight: height });
       const result = fullRep(pushup, 0, { side, mirrored, width, height });
       assert.equal(result.repCount, 1, `${side}, ${mirrored}, ${width}×${height}`);
-      const sag = feed(pushup, { side, mirrored, width, height, body: 140 }, 500);
+      let sag;
+      for (let frame = 0; frame < 6; frame++) sag = feed(pushup, { side, mirrored, width, height, body: 140 }, 500 + frame * 100);
       assert.deepEqual(sag.highlightedPoints, side === 'left' ? [11, 23] : [12, 24]);
       assert.equal(sag.statusColor, 'red');
     }
@@ -245,7 +265,7 @@ test('выбранная сторона фиксируется на попытк
   assert.equal(otherTop.repCount, 1);
 });
 
-test('потеря, недостоверность или выход любой из пяти точек из кадра отменяют попытку', () => {
+test('потеря обязательной точки или обеих точек стопы отменяет попытку', () => {
   for (const index of [11, 13, 15, 23, 27]) {
     for (const mutate of [
       (point) => { point.visibility = 0.49; },
@@ -261,6 +281,7 @@ test('потеря, недостоверность или выход любой 
       feed(pushup, { angle: 90 }, 100);
       const bad = makePose({ angle: 120 });
       mutate(bad[index]);
+      if (index === 27) mutate(bad[29]); // ни пятка, ни лодыжка не доступны
       const result = pushup.update(bad, 200);
       assert.equal(result.currentPhase, PHASE.WAITING, `point ${index}`);
       assert.equal(result.repCount, 0);
@@ -294,7 +315,7 @@ test('некорректное время отменяет незавершён�
 test('явно неподходящая геометрия и фронтальная проекция не создают повтор', () => {
   const pushup = analyzer();
   const vertical = makePose();
-  vertical[27].x = vertical[11].x;
+  vertical[27].x = vertical[29].x = vertical[11].x;
   assert.equal(pushup.update(vertical, 0).currentPhase, PHASE.WAITING);
   const tiny = makePose();
   tiny[13] = { ...tiny[11] };
@@ -361,28 +382,126 @@ test('незасчитанное неполное разгибание попа�
   assert.deepEqual(result.errors.map(({ name, count }) => [name, count]), [[ERROR.SHORT_TOP, 1]]);
 });
 
-test('итоги учитывают замечание один раз, отдельно от незасчитанной попытки и чистого повтора', () => {
+test('итоги учитывают подтверждённое замечание один раз и не загрязняют следующий повтор', () => {
   const pushup = analyzer();
   const stats = trackWorkout(pushup, 'pushup');
   feed(pushup, {}, 0);
-  feed(pushup, { angle: 130, body: 140 }, 100);
-  feed(pushup, { angle: 90, body: 140 }, 200);
-  const corrected = feed(pushup, { angle: 120, body: 180 }, 300);
+  for (const [i, angle] of [130, 120, 110, 100, 95, 90].entries()) {
+    const result = feed(pushup, { angle, body: 140 }, 100 + i * 100);
+    assert.equal(result.currentErrors.includes(ERROR.HIP_SAG), i === 5);
+  }
+  const corrected = feed(pushup, { angle: 120, body: 180 }, 700);
   assert.ok(!corrected.currentErrors.includes(ERROR.HIP_SAG));
   assert.equal(corrected.statusColor, 'green');
-  assert.equal(feed(pushup, {}, 400).repCount, 1);
+  const first = feed(pushup, {}, 800);
+  assert.equal(first.repCount, 1);
+  assert.equal(first.isClean, false);
   assert.ok(Object.isFrozen(pushup.summaryAttempt));
   assert.ok(Object.isFrozen(pushup.summaryAttempt.errors));
-  feed(pushup, { angle: 110 }, 500);
-  feed(pushup, { angle: 120 }, 600);
-  assert.equal(feed(pushup, {}, 700).repCount, 1); // неглубокая попытка
-  assert.equal(fullRep(pushup, 1200).repCount, 2);
-  feed(pushup, {}, 1700); // старое событие не учитывается повторно
-  const result = stats.snapshot(2000, 2);
+  feed(pushup, { angle: 110 }, 900);
+  feed(pushup, { angle: 120 }, 1000);
+  assert.equal(feed(pushup, {}, 1100).repCount, 1); // неглубокая попытка
+  const second = fullRep(pushup, 1600);
+  assert.equal(second.repCount, 2);
+  assert.equal(second.isClean, true);
+  feed(pushup, {}, 2100); // старое событие не учитывается повторно
+  const result = stats.snapshot(2500, 2);
   assert.equal(result.flaggedReps, 1);
   assert.equal(result.cleanReps, 1);
   assert.equal(result.unknownReps, 0);
   assert.equal(result.scorePercent, 50);
   assert.deepEqual(result.errors.map(({ name, count }) => [name, count]), [[ERROR.HIP_SAG, 1], [ERROR.SHALLOW, 1]]);
   assertAllRecommendations('pushup', ERROR);
+});
+
+test('одно- и двухкадровые нарушения игнорируются; смена направления и корректный кадр сбрасывают счётчик', () => {
+  const pushup = analyzer();
+  const stats = trackWorkout(pushup, 'pushup');
+  feed(pushup, {}, 0);
+  feed(pushup, { angle: 130, body: 140 }, 100);
+  feed(pushup, { angle: 110, body: 140 }, 200);
+  feed(pushup, { angle: 100, body: 158 }, 300);
+  for (let i = 0; i < 5; i++) {
+    assert.ok(!feed(pushup, { angle: 95, body: 140 }, 400 + 100 * i).currentErrors.includes(ERROR.HIP_SAG));
+  }
+  assert.ok(!feed(pushup, { angle: 95, body: 210 }, 900).currentErrors.includes(ERROR.HIP_HIGH));
+  for (let i = 0; i < 5; i++) {
+    assert.ok(!feed(pushup, { angle: 95, body: 140 }, 1000 + 100 * i).currentErrors.includes(ERROR.HIP_SAG));
+  }
+  const finish = feed(pushup, { angle: 170, body: 180 }, 1500);
+  assert.equal(finish.repCount, 1);
+  assert.equal(finish.isClean, true);
+  assert.deepEqual(stats.snapshot(2000, 1).errors, []);
+  assert.equal(stats.snapshot(2000, 1).cleanReps, 1);
+});
+
+test('пропуск пятки прерывает серию, явно помечает лодыжку и не подтверждает чистоту', () => {
+  const pushup = analyzer();
+  const stats = trackWorkout(pushup, 'pushup');
+  feed(pushup, {}, 0);
+  for (let i = 0; i < 5; i++) feed(pushup, { angle: i ? 90 : 130, body: 140 }, 100 + 100 * i);
+  const missingHeel = makePose({ angle: 90, body: 140 });
+  missingHeel[29].visibility = 0.1;
+  let result = pushup.update(missingHeel, 600);
+  assert.ok(result.currentWarnings.includes(WARNING.HEEL_NOT_VISIBLE));
+  assert.deepEqual(result.currentErrors, []);
+  assert.equal(result.measurementReliable, false);
+  assert.equal(result.statusColor, 'yellow');
+  assert.match(result.feedbackMessage, /Пятка не видна.*лодыжке/i);
+  assert.equal(pushup.getDebugMeasurements().bodyReference, 'ankle');
+  for (let i = 0; i < 5; i++) {
+    result = feed(pushup, { angle: 90, body: 140 }, 700 + 100 * i);
+    assert.ok(!result.currentErrors.includes(ERROR.HIP_SAG));
+  }
+  result = feed(pushup, { angle: 170, body: 180 }, 1200);
+  assert.equal(result.repCount, 1);
+  assert.equal(result.isClean, null);
+  assert.equal(stats.snapshot(1500, 1).unknownReps, 1);
+  assert.equal(stats.snapshot(1500, 1).cleanReps, 0);
+});
+
+test('угол действительно использует пятку, а не лодыжку; лодыжка необязательна при видимой пятке', () => {
+  const pushup = analyzer();
+  const pose = makePose({ body: 140 });
+  pose[27] = { x: 0.75, y: 0.1, visibility: 1, presence: 1 }; // другой угол по лодыжке
+  let result;
+  for (let i = 0; i < 6; i++) result = pushup.update(pose, i * 100);
+  assert.ok(result.currentErrors.includes(ERROR.HIP_SAG));
+  const measurement = pushup.getDebugMeasurements();
+  assert.equal(measurement.bodyReference, 'heel');
+  assert.ok(Math.abs(measurement.directedBodyAngle - 140) < 1e-8);
+  pushup.resetTracking();
+  pose[27].visibility = 0;
+  assert.equal(pushup.update(pose, 600).currentPhase, PHASE.TOP);
+  assert.equal(pushup.getDebugMeasurements().bodyReference, 'heel');
+});
+
+test('resetTracking сбрасывает последовательность отклонения и минимум, сохраняя счёт', () => {
+  const pushup = analyzer();
+  feed(pushup, {}, 0);
+  for (let i = 0; i < 5; i++) {
+    assert.ok(!feed(pushup, { angle: i ? 90 : 130, body: 140 }, 100 + 100 * i).currentErrors.includes(ERROR.HIP_SAG));
+  }
+  pushup.resetTracking();
+  assert.equal(pushup.minimumElbowAngle, 180);
+  for (let i = 0; i < 5; i++) {
+    assert.ok(!feed(pushup, { angle: 170, body: 140 }, 600 + 100 * i).currentErrors.includes(ERROR.HIP_SAG));
+  }
+  assert.ok(feed(pushup, { angle: 170, body: 140 }, 1100).currentErrors.includes(ERROR.HIP_SAG));
+  assert.equal(pushup.repCount, 0);
+});
+
+test('подсказка о плато становится ошибкой лишь при незавершённом развороте и не дублируется', () => {
+  const pushup = analyzer();
+  feed(pushup, {}, 0);
+  feed(pushup, { angle: 90 }, 100);
+  feed(pushup, { angle: 120 }, 200);
+  const pause = feed(pushup, { angle: 120 }, 800);
+  assert.ok(pause.currentWarnings.includes(WARNING.SHORT_TOP));
+  assert.ok(!pause.currentErrors.includes(ERROR.SHORT_TOP));
+  const reversal = feed(pushup, { angle: 115 }, 900);
+  assert.ok(reversal.currentErrors.includes(ERROR.SHORT_TOP));
+  assert.ok(!reversal.currentWarnings.includes(WARNING.SHORT_TOP));
+  assert.ok(!pushup.summaryAttempt.warnings.includes(WARNING.SHORT_TOP));
+  assert.equal(reversal.repCount, 0);
 });

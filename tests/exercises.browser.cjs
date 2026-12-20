@@ -91,7 +91,7 @@ const server = http.createServer((req, res) => {
             y: (a.y + b.y) / 2 + sign * dx / span * offset };
         };
         for (const [id, point] of [[11, shoulder], [13, middle(shoulder, wrist, angle, -1)],
-          [15, wrist], [23, middle(shoulder, ankle, body, 1)], [27, ankle]]) {
+          [15, wrist], [23, middle(shoulder, ankle, body, 1)], [27, ankle], [29, ankle]]) {
           points[id] = { x: point.x / 320, y: point.y / 240, visibility: 1, presence: 1 };
         }
         return points;
@@ -385,6 +385,26 @@ const server = http.createServer((req, res) => {
     assert.equal(await page.locator('#results-grade').textContent(), 'Много замечаний');
     assert.match(await page.locator('#results-error-list').textContent(), /Не прогибайте таз/);
     assert.equal(await page.evaluate(() => window.__beeps), 2);
+
+    // Временное плато — жёлтая подсказка, а доведённый до верха повтор остаётся чистым.
+    await page.click('#new-workout');
+    await chooseExercise('pushup');
+    await page.locator('#custom-goal').fill('1');
+    await page.evaluate(() => { window.__pose = window.__makePushup(146); });
+    await page.click('#start-workout');
+    await page.waitForFunction(() => document.querySelector('#squat-phase').textContent === 'Верхняя точка');
+    await page.evaluate(() => { window.__pose = window.__makePushup(95, 158); });
+    await page.waitForFunction(() => document.querySelector('#squat-phase').textContent === 'Нижняя точка');
+    await page.evaluate(() => { window.__pose = window.__makePushup(120, 158); });
+    await page.waitForFunction(() => document.querySelector('#advice-banner').dataset.level === 'warning'
+      && document.querySelector('#squat-feedback').textContent.includes('Выпрямляйте руки вверху'));
+    await page.evaluate(() => { window.__pose = window.__makePushup(146, 158); });
+    await page.waitForSelector('#workout-results[open]');
+    assert.equal(await page.locator('#results-reps').textContent(), '1');
+    assert.equal(await page.locator('#results-clean').textContent(), '1 / 1');
+    assert.equal(await page.locator('#results-score-value').textContent(), '100');
+    assert.doesNotMatch(await page.locator('#results-error-list').textContent(), /Выпрямляйте руки/);
+    assert.equal(await page.evaluate(() => window.__beeps), 3);
 
     // Длинные ограничения других анализаторов сохраняются в тексте и не перекрывают HUD.
     for (const [id, text] of [['deadlift', 'Округление позвоночника'],

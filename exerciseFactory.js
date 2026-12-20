@@ -90,7 +90,7 @@ export const EXERCISES = Object.freeze({
     muscle: 'Грудь/Трицепс', camera: 'Камера сбоку',
     label: 'Отжимания', mode: 'reps', input: 'timestamp', Analyzer: PushUpAnalyzer,
     goals: REP_GOALS, defaultGoal: 10,
-    hint: 'Камера сбоку, горизонтально и на уровне пола. Покажите плечо, локоть, кисть, таз и лодыжку.',
+    hint: 'Камера сбоку, горизонтально и на уровне пола. Покажите плечо, локоть, кисть, таз и пятку.',
     initialAdvice: 'Примите верхнее положение на выпрямленных руках и покажите тело сбоку.'
   })
 });

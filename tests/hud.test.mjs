@@ -5,7 +5,7 @@ import { browserModuleUrls } from './helpers/moduleLoader.mjs';
 
 // Загружаем реальный app.js в минимальном DOM без камеры и сторонних зависимостей.
 const { geometryUrl, analyzerUrl, factoryUrl, analyticsUrl, debugUrl } = await browserModuleUrls();
-const { SQUAT_PHASE: PHASE, SQUAT_ERROR: ERROR } = await import(analyzerUrl);
+const { SQUAT_PHASE: PHASE, SQUAT_ERROR: ERROR, SQUAT_WARNING: WARNING } = await import(analyzerUrl);
 
 const strokes = [];
 const angleTexts = [];
@@ -68,14 +68,14 @@ function afterImportCleanup() {
   delete globalThis.window;
 }
 
-function status({ errors = [], phase = PHASE.DESCENDING, feedback } = {}) {
+function status({ errors = [], warnings = [], phase = PHASE.DESCENDING, feedback } = {}) {
   if (feedback === undefined) {
     feedback = errors.includes(ERROR.BACK_LEAN) ? 'Проверьте наклон корпуса: ориентир — не более 45° к вертикали кадра.'
       : errors.includes(ERROR.SHALLOW) ? 'Глубина недостаточна: опуститесь ниже 100° в колене, если это комфортно.'
         : errors.includes(ERROR.KNEES_INWARD) ? 'Не сводите колени внутрь: направляйте их к стопам.'
           : phase === PHASE.ASCENDING ? 'Выпрямляйтесь до исходного положения.' : 'Опускайтесь подконтрольно.';
   }
-  return { repCount: 0, currentPhase: phase, currentErrors: errors, feedbackMessage: feedback };
+  return { repCount: 0, currentPhase: phase, currentErrors: errors, currentWarnings: warnings, feedbackMessage: feedback };
 }
 function shown() {
   return { level: element('advice-banner').dataset.level, text: element('squat-feedback').textContent };
@@ -86,7 +86,19 @@ test('подсказки различают отсутствие позы, ра�
   assert.equal(chooseAdvice(status({ feedback: 'Ракурс не определён: выберите вид спереди или сбоку.' })).level, 'neutral');
   assert.equal(chooseAdvice(status({ phase: PHASE.BOTTOM, feedback: 'Достигнута целевая глубина. Поднимайтесь.' })).level, 'good');
   assert.equal(chooseAdvice(status({ phase: PHASE.BOTTOM, feedback: 'Глубина близка к цели. Поднимайтесь.' })).level, 'warning');
-  assert.equal(chooseAdvice(status({ phase: PHASE.STANDING, feedback: 'Повтор не засчитан. Глубина недостаточна: угол колена должен быть меньше 100°.' })).key, 'previous-shallow');
+  assert.equal(chooseAdvice(status({ phase: PHASE.STANDING, feedback: 'Повтор засчитан. Недосед: угол колена больше 100°.' })).key, 'previous-shallow');
+});
+
+test('мягкая подсказка корпуса и колена отображается жёлтым, не попадая в ошибки', () => {
+  resetAdvice();
+  const soft = status({ warnings: [WARNING.BACK_LEAN], feedback: 'Наклон корпуса близок к ориентиру.' });
+  assert.deepEqual(soft.currentErrors, []);
+  assert.equal(chooseAdvice(soft).level, 'warning');
+  updateAdvice(soft, 100);
+  assert.equal(shown().level, 'warning');
+  assert.match(shown().text, /наклон корпуса/i);
+  const knee = status({ warnings: [WARNING.KNEE_PAST_TOE], feedback: 'Проверьте колено и ракурс.' });
+  assert.equal(chooseAdvice(knee).level, 'warning');
 });
 
 test('HUD показывает исходный feedbackMessage и обновляет его без продления времени предупреждения', () => {
@@ -107,7 +119,7 @@ test('ошибки приоритетнее других сообщений; н�
   const advice = chooseAdvice(status({ errors: [ERROR.KNEES_INWARD, ERROR.SHALLOW, ERROR.BACK_LEAN] }));
   assert.equal(advice.key, 'back');
   assert.equal(advice.level, 'danger');
-  assert.equal(chooseAdvice(status({ errors: [ERROR.KNEES_INWARD, ERROR.SHALLOW] })).key, 'shallow');
+  assert.equal(chooseAdvice(status({ errors: [ERROR.KNEES_INWARD, ERROR.SHALLOW] })).key, 'knees');
   assert.equal(chooseAdvice(status({ errors: [ERROR.KNEE_PAST_TOE] })).level, 'warning');
 });
 
@@ -178,7 +190,7 @@ test('Canvas рисует неоновый скелет и красным тол
   set(11, 0.65, 0.2); set(23, 0.35, 0.4); set(25, 0.35, 0.6); set(27, 0.35, 0.8);
   set(12, 0.65, 0.2); set(24, 0.65, 0.4); set(26, 0.65, 0.6); set(28, 0.65, 0.8);
   strokes.length = 0;
-  drawPose({ landmarks: [pose] });
+  for (let frame = 0; frame < 6; frame++) drawPose({ landmarks: [pose] });
   assert.ok(strokes.some((stroke) => stroke.color === 'rgba(102, 255, 191, 0.82)'));
   assert.ok(angleTexts.length > 0, 'подписи углов доступны для приседаний');
   const red = strokes.filter((stroke) => stroke.color === '#ff4954');
@@ -211,10 +223,10 @@ test('отжимания: HUD использует статус анализат
   const pose = Array.from({ length: 33 }, () => ({ x: NaN, y: NaN, visibility: 0 }));
   const set = (index, x, y) => { pose[index] = { x, y, visibility: 1, presence: 1 }; };
   set(11, 0.2, 0.4); set(13, 0.2, 0.55); set(15, 0.2, 0.7);
-  set(23, 0.5, 0.6); set(27, 0.8, 0.4);
+  set(23, 0.5, 0.6); set(27, 0.8, 0.4); set(29, 0.8, 0.4);
   strokes.length = 0;
   angleTexts.length = 0;
-  drawPose({ landmarks: [pose] });
+  for (let frame = 0; frame < 6; frame++) drawPose({ landmarks: [pose] });
   const red = strokes.filter((stroke) => stroke.color === '#ff4954');
   assert.equal(red.length, 1);
   assert.deepEqual(red[0].points, [['M', 0.2 * 640, 0.4 * 640], ['L', 0.5 * 640, 0.6 * 640]]);
