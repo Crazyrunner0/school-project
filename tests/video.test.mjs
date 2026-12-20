@@ -1393,7 +1393,7 @@ function pushupPose(angle, body = 180) {
   };
   const elbow = middle(shoulder, wrist, angle, -1);
   const hip = middle(shoulder, ankle, body, 1);
-  for (const [index, point] of [[11, shoulder], [13, elbow], [15, wrist], [23, hip], [27, ankle]]) {
+  for (const [index, point] of [[11, shoulder], [13, elbow], [15, wrist], [23, hip], [27, ankle], [29, ankle]]) {
     points[index] = { x: point.x / 1000, y: point.y / 600, visibility: 1, presence: 1 };
   }
   return points;
@@ -1442,7 +1442,7 @@ test('отжимания: цель и последнее замечание до
   app.activateWorkoutForTest(1);
   app.activateCameraForTest(makeStream());
   video.videoWidth = 1000; video.videoHeight = 600;
-  for (const [index, [angle, body]] of [[170,180], [130,140], [90,140], [120,180], [170,180]].entries()) {
+  for (const [index, [angle, body]] of [[170,180], [130,140], [120,140], [110,140], [105,140], [100,140], [95,140], [120,180], [170,180]].entries()) {
     testPose = pushupPose(angle, body);
     clock = 100 + index * 100;
     video.currentTime = 0.1 + index * 0.1;
@@ -1697,9 +1697,9 @@ test('последний кадр достижения цели сохраняе
   selectCustom('1');
   submitWorkout();
   await wait(0);
-  for (const [index, angle] of [175, 130, 95, 120, 175].entries()) {
+  for (const [index, angle] of [175, 130, 120, 105, 95, 120, 175].entries()) {
     testPose = poseAtAngle(angle);
-    if (index === 4) {
+    if (index > 0) {
       testPose[11].x = testPose[23].x + 0.2;
       testPose[11].y = testPose[23].y - 0.1;
     }

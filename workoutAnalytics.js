@@ -14,7 +14,7 @@ const ACTIVE_PHASES = Object.freeze({
 
 const COACH_TIPS = Object.freeze({
   squat: {
-    'Недостаточная глубина приседания': 'Опускайтесь подконтрольно в комфортной амплитуде. Для оценки глубины покажите камере таз, колени и стопы; программный ориентир — угол колена около 90°.',
+    'Недостаточная глубина приседания': 'Опускайтесь подконтрольно в комфортной амплитуде. Для оценки глубины покажите камере таз, колени и стопы; программный ориентир — угол колена не более 100°.',
     'Чрезмерный наклон корпуса': 'Проверьте ракурс сбоку и попробуйте сохранять устойчивое положение корпуса, не форсируя глубину.',
     'Колени смещаются внутрь': 'Следите, чтобы колени двигались по направлению стоп. Запишите подход спереди, чтобы проверить положение.',
     'Колено выходит за носок': 'Проверьте положение стопы и ракурс. Само по себе положение колена впереди носка не означает опасную технику.'
@@ -64,11 +64,11 @@ const COACH_TIPS = Object.freeze({
     'Асимметрия тяги': 'Тяните обеими руками равномерно и убедитесь, что плечи и локти видны спереди.'
   },
   pushup: {
-    'Отжимайтесь глубже': 'Опускайтесь подконтрольно и в комфортной амплитуде; программный ориентир для зачёта — угол локтя не более 90°.',
-    'Не прогибайте таз (поясницу)': 'Поднимите таз ближе к линии плечо–лодыжка и проверьте боковой ракурс. Изгиб позвоночника по этим точкам не оценивается.',
-    'Опустите таз ниже': 'Опустите таз ближе к линии плечо–лодыжка, не форсируя положение; проверьте установку камеры.',
+    'Отжимайтесь глубже': 'Опускайтесь подконтрольно и в комфортной амплитуде; программный ориентир для зачёта — угол локтя не более 100°.',
+    'Не прогибайте таз (поясницу)': 'Поднимите таз ближе к линии плечо–пятка и проверьте боковой ракурс. Изгиб позвоночника по этим точкам не оценивается.',
+    'Опустите таз ниже': 'Опустите таз ближе к линии плечо–пятка, не форсируя положение; проверьте установку камеры.',
     'Выпрямляйте руки вверху': 'Завершайте подъём подконтрольно, выпрямляя руки в комфортной амплитуде.',
-    'Проверьте линию тела': 'Проверьте линию плечо–таз–лодыжка и горизонтальность камеры. Оценка приблизительна.'
+    'Проверьте линию тела': 'Проверьте линию плечо–таз–пятка и горизонтальность камеры. Оценка приблизительна.'
   }
 });
 
@@ -109,7 +109,21 @@ function hasMovementPoints(id, points, analyzer) {
     case 'gluteBridge': return side([11, 23, 25, 27], [12, 24, 26, 28]);
     case 'pullup': return has(11, 12, 13, 14, 15, 16)
       && (reliable(points[0]) || reliable(points[9]) || reliable(points[10]));
-    case 'pushup': return side([11, 13, 15, 23, 27], [12, 14, 16, 24, 28]);
+    case 'pushup': {
+      // Этот автомат использует 2D и требует visibility; не подменяем выбранную сторону.
+      const point2D = (index) => {
+        const point = points[index];
+        return point && Number.isFinite(point.x) && point.x >= 0 && point.x <= 1
+          && Number.isFinite(point.y) && point.y >= 0 && point.y <= 1
+          && Number.isFinite(point.visibility) && point.visibility >= 0.5 && point.visibility <= 1
+          && (point.presence === undefined || (Number.isFinite(point.presence)
+            && point.presence >= 0.5 && point.presence <= 1));
+      };
+      const validSide = (indices, heel, ankle) => indices.every(point2D) && (point2D(heel) || point2D(ankle));
+      const left = () => validSide([11, 13, 15, 23], 29, 27);
+      const right = () => validSide([12, 14, 16, 24], 30, 28);
+      return analyzer?.activeSide === 'left' ? left() : analyzer?.activeSide === 'right' ? right() : left() || right();
+    }
     default: return false;
   }
 }
@@ -180,11 +194,10 @@ export class WorkoutAnalytics {
     if (active && !this.attempt) this.attempt = { missing: false, errors: new Set() };
     const attempt = this.attempt;
     if (attempt && (active || increase)) {
-      if (!hasMovementPoints(this.exerciseId, landmarks, analyzer)) attempt.missing = true;
+      if (result.measurementReliable === false || !hasMovementPoints(this.exerciseId, landmarks, analyzer)) attempt.missing = true;
       if (this.exerciseId === 'squat') {
-        // В приседаниях ошибки кадра не накапливаются автоматом. Временный
-        // недосед может исчезнуть при более глубоком продолжении, поэтому его
-        // учитываем только в кадре завершения попытки.
+        // Совместимость с результатами без итогового снимка. В новом автомате
+        // окончательная глубина и подтверждённые ошибки записываются в событие.
         for (const error of result.currentErrors ?? []) {
           if (error !== this.squatShallow || increase) attempt.errors.add(error);
         }
@@ -194,10 +207,10 @@ export class WorkoutAnalytics {
     let outcome = null;
     // Отдельный снимок фиксирует и незасчитанные завершённые попытки,
     // не смешивая их с ошибками следующего движения или текущего кадра.
-    const event = ['pullup', 'pushup'].includes(this.exerciseId) ? analyzer?.summaryAttempt : null;
+    const event = ['squat', 'pullup', 'pushup'].includes(this.exerciseId) ? analyzer?.summaryAttempt : null;
     if (event && event.sequence > this.completedAttemptSequence) {
       this.completedAttemptSequence = event.sequence;
-      outcome = { counted: event.counted, errors: event.errors };
+      outcome = { counted: event.counted, errors: event.errors, isClean: event.isClean };
     } else if (increase) {
       outcome = { counted: true, errors: this.exerciseId === 'squat'
         ? [...(attempt?.errors ?? []), ...(result.currentErrors ?? [])] : result.currentErrors };
@@ -213,8 +226,8 @@ export class WorkoutAnalytics {
       const errors = errorsKnown ? [...new Set(outcome.errors.filter((value) => typeof value === 'string' && value))] : [];
       for (const error of errors) this.errorCounts.set(error, (this.errorCounts.get(error) ?? 0) + 1);
       if (outcome.counted && increase) {
-        if (errors.length) this.flaggedReps += 1;
-        else if (!errorsKnown || !attempt || attempt.missing) this.unknownReps += 1;
+        if (errors.length || outcome.isClean === false) this.flaggedReps += 1;
+        else if (outcome.isClean === null || !errorsKnown || !attempt || attempt.missing) this.unknownReps += 1;
         else this.cleanReps += 1;
         // Один кадр не содержит разбора нескольких повторов: остальные неизвестны.
         this.unknownReps += Math.max(0, increase - 1);

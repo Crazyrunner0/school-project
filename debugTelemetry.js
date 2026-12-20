@@ -48,9 +48,10 @@ const PLANS = {
   pullup: { joints: ['mouth', 'shoulder', 'elbow', 'wrist'], angles: [
     { label: 'Elbow', parts: ['shoulder', 'elbow', 'wrist'] }
   ] },
-  pushup: { joints: ['shoulder', 'elbow', 'wrist', 'hip', 'ankle'], angles: [
+  pushup: { joints: ['shoulder', 'elbow', 'wrist', 'hip', 'ankle', 'heel'], angles: [
     { label: 'Elbow', parts: ['shoulder', 'elbow', 'wrist'] },
-    { label: 'Body', parts: ['shoulder', 'hip', 'ankle'] }
+    { label: 'Body / heel', parts: ['shoulder', 'hip', 'heel'] },
+    { label: 'Body / ankle (fallback)', parts: ['shoulder', 'hip', 'ankle'] }
   ] }
 };
 const DEPTH_AWARE = new Set(['squat', 'bicepCurl', 'lunge', 'overheadPress', 'sidePlank']);
@@ -221,10 +222,18 @@ export function createDebugTelemetry({ warn = (...args) => console.warn(...args)
       const measurements = analyzer.getDebugMeasurements?.();
       const [left, right] = measurements?.sides ?? [];
       lines.push(`Knee FSM avg: ${angleText(measurements?.kneeAngle)}`);
+      lines.push(`Knee min rep: ${angleText(analyzer.minimumKneeAngle)}`);
       lines.push(`Knee FSM L/R: ${angleText(left?.kneeAngle)} / ${angleText(right?.kneeAngle)}`);
       lines.push(`Hip L/R (диаг.): ${angleText(left?.hipAngle)} / ${angleText(right?.hipAngle)}`);
       lines.push(`Trunk L/R (форма): ${angleText(left?.trunkAngle)} / ${angleText(right?.trunkAngle)}`);
     } else {
+      if (exerciseId === 'pushup') {
+        const measurements = analyzer.getDebugMeasurements?.();
+        const reference = measurements?.bodyReference === 'heel' ? 'heel'
+          : measurements?.bodyReference === 'ankle' ? 'ankle fallback' : '—';
+        lines.push(`Body FSM / ${reference} (ориентир.): ${angleText(measurements?.directedBodyAngle)}`);
+        lines.push(`Elbow min rep: ${angleText(analyzer.minimumElbowAngle)}`);
+      }
       lines.push('Angles 2D (диаг., не вход анализатора):');
       if (plan.midpoints) {
         const get = (part) => midpoint(planarPoint(landmarks, 'left', part, width, height),

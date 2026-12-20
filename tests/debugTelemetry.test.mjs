@@ -28,12 +28,13 @@ function render(format, id, analyzer, result, landmarks, extra = {}) {
 
 const quiet = () => createDebugTelemetry({ warn() {} });
 
-test('приседания: показано реальное среднее FSM, измерения сторон, таз и наклон без изменения update API', () => {
+test('приседания: показано реальное среднее FSM, измерения сторон, таз и наклон', () => {
   const analyzer = new SquatAnalyzer({ videoWidth: 640, videoHeight: 480 });
   const pose = squatPose(175, 125);
   analyzer.repCount = 3;
   const result = analyzer.update(pose);
-  assert.deepEqual(Object.keys(result), ['repCount', 'currentPhase', 'currentErrors', 'feedbackMessage']);
+  assert.deepEqual(Object.keys(result), ['repCount', 'currentPhase', 'currentErrors', 'currentWarnings',
+    'isClean', 'measurementReliable', 'feedbackMessage']);
   assert.equal(result.currentPhase, 'STANDING'); // среднее 150° больше порога 145°
   const snapshot = analyzer.getDebugMeasurements();
   assert.ok(Math.abs(snapshot.kneeAngle - 150) < 1e-8);
@@ -42,6 +43,7 @@ test('приседания: показано реальное среднее FSM
   assert.match(text, /State \/ Phase: STANDING/);
   assert.match(text, /Raw Reps: 3/);
   assert.match(text, /Knee FSM avg: 150\.0°/);
+  assert.match(text, /Knee min rep: 180\.0°/);
   assert.match(text, /Knee FSM L\/R: 175\.0° \/ 125\.0°/);
   assert.match(text, /Hip L\/R \(диаг\.\): \d+\.\d° \/ \d+\.\d°/);
   assert.match(text, /Trunk L\/R \(форма\): 0\.0° \/ 0\.0°/);
@@ -238,4 +240,30 @@ test('повторная ошибка внутри ограничения не �
   now = 5000;
   render(format, 'squat', analyzer, analyzer.update(invalid), invalid);
   assert.equal(warnings.length, 2);
+});
+
+test('отжимания: показаны фактический ориентированный угол и явная замена пятки лодыжкой', () => {
+  const warnings = [];
+  const format = createDebugTelemetry({ warn: (message) => warnings.push(message) });
+  const analyzer = createAnalyzer('pushup');
+  analyzer.setFrameSize(640, 480);
+  const points = Array.from({ length: 33 }, () => ({ x: NaN, y: NaN, visibility: 0 }));
+  const set = (index, x, y) => { points[index] = { x, y, visibility: 1, presence: 1 }; };
+  set(11, 0.2, 0.4); set(13, 0.2, 0.55); set(15, 0.2, 0.7);
+  set(23, 0.5, 0.35); set(27, 0.8, 0.4); set(29, 0.8, 0.4);
+  let result = analyzer.update(points, 100);
+  let measurement = analyzer.getDebugMeasurements();
+  let text = render(format, 'pushup', analyzer, result, points);
+  assert.ok(measurement.directedBodyAngle > 180);
+  assert.ok(text.includes(`Body FSM / heel (ориентир.): ${measurement.directedBodyAngle.toFixed(1)}°`));
+  assert.match(text, /Body \/ heel L\/R:/);
+  assert.match(text, /Body \/ ankle \(fallback\) L\/R:/);
+  assert.match(text, /Elbow min rep: 180\.0°/);
+  points[29] = undefined;
+  result = analyzer.update(points, 200);
+  measurement = analyzer.getDebugMeasurements();
+  text = render(format, 'pushup', analyzer, result, points);
+  assert.equal(measurement.bodyReference, 'ankle');
+  assert.ok(text.includes(`Body FSM / ankle fallback (ориентир.): ${measurement.directedBodyAngle.toFixed(1)}°`));
+  assert.match(warnings.join('\n'), /left heel \[29\]: точка undefined/);
 });

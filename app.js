@@ -1,5 +1,5 @@
 import { findAngle, findVerticalAngle } from './geometry.js';
-import { SQUAT_ERROR, SQUAT_PHASE } from './analyzer.js';
+import { SQUAT_ERROR, SQUAT_PHASE, SQUAT_WARNING } from './analyzer.js';
 import { EXERCISES, createAnalyzer } from './exerciseFactory.js';
 import { WorkoutAnalytics, scoreCategory } from './workoutAnalytics.js';
 import { createDebugTelemetry } from './debugTelemetry.js';
@@ -1130,9 +1130,11 @@ const ADVICE = {
   ascending: { key: 'ascending', level: 'good', text: 'Плавно вернитесь в исходную стойку.' },
   deep: { key: 'deep', level: 'good', priority: 0.5, text: 'Целевая глубина достигнута!' },
   almostDeep: { key: 'almost-deep', level: 'warning', text: 'В следующий раз чуть глубже, если комфортно.' },
-  shallow: { key: 'shallow', level: 'danger', text: 'Недостаточная глубина приседания.' },
-  previousShallow: { key: 'previous-shallow', level: 'warning', text: 'В прошлой попытке глубина была недостаточной.' },
+  shallow: { key: 'shallow', level: 'warning', text: 'Недосед: глубина была недостаточной.' },
+  previousShallow: { key: 'previous-shallow', level: 'warning', text: 'В прошлом повторе глубина была недостаточной.' },
   back: { key: 'back', level: 'danger', priority: 3, text: 'Слишком сильный наклон корпуса.' },
+  backSoft: { key: 'back-soft', level: 'warning', text: 'Наклон корпуса близок к ориентиру.' },
+  insufficientData: { key: 'insufficient-data', level: 'warning', text: 'Чистота повтора не подтверждена.' },
   knees: { key: 'knees', level: 'warning', text: 'Не сводите колени внутрь — направляйте их к стопам.' },
   pastToe: { key: 'past-toe', level: 'warning', text: 'Колено впереди носка: проверьте положение и ракурс.' }
 };
@@ -1163,11 +1165,14 @@ function chooseAdvice(result) {
 }
 
 function chooseSquatAdvice(result) {
-  const errors = result.currentErrors;
+  const errors = result.currentErrors ?? [];
+  const warnings = result.currentWarnings ?? [];
   if (errors.includes(SQUAT_ERROR.BACK_LEAN)) return ADVICE.back;
-  if (errors.includes(SQUAT_ERROR.SHALLOW)) return ADVICE.shallow;
   if (errors.includes(SQUAT_ERROR.KNEES_INWARD)) return ADVICE.knees;
-  if (errors.includes(SQUAT_ERROR.KNEE_PAST_TOE)) return ADVICE.pastToe;
+  if (errors.includes(SQUAT_ERROR.SHALLOW)) return ADVICE.shallow;
+  if (warnings.includes(SQUAT_WARNING.INSUFFICIENT_DATA)) return ADVICE.insufficientData;
+  if (warnings.includes(SQUAT_WARNING.BACK_LEAN)) return ADVICE.backSoft;
+  if (errors.includes(SQUAT_ERROR.KNEE_PAST_TOE) || warnings.includes(SQUAT_WARNING.KNEE_PAST_TOE)) return ADVICE.pastToe;
 
   // При недостатке данных не выдаём зелёную оценку техники.
   if (result.feedbackMessage.startsWith('Покажите камере')) return ADVICE.noPose;
@@ -1176,7 +1181,7 @@ function chooseSquatAdvice(result) {
   if (result.feedbackMessage.startsWith('Для проверки коленей')) {
     return result.feedbackMessage.includes('лодыжки') ? ADVICE.missingFront : ADVICE.missingSide;
   }
-  if (result.feedbackMessage.includes('Глубина недостаточна')) return ADVICE.previousShallow;
+  if (result.feedbackMessage.includes('Глубина недостаточна') || result.feedbackMessage.includes('Недосед')) return ADVICE.previousShallow;
   if (result.currentPhase === SQUAT_PHASE.BOTTOM) {
     if (result.feedbackMessage.startsWith('Достигнута целевая глубина')) return ADVICE.deep;
     if (result.feedbackMessage.startsWith('Глубина близка к цели')) return ADVICE.almostDeep;

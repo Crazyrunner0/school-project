@@ -94,7 +94,7 @@ const server = http.createServer((req, res) => {
         window.__streams.push(stream);
         return stream;
       };
-      window.__setAngle = (angle) => {
+      window.__setAngle = (angle, lean = 0) => {
         const points = Array.from({ length: 33 }, () => ({ x: NaN, y: NaN, visibility: 0 }));
         const sides = [{ shoulder: 11, hip: 23, knee: 25, ankle: 27 }, { shoulder: 12, hip: 24, knee: 26, ankle: 28 }];
         const set = (i, x, y) => { points[i] = { x: x / 320, y: y / 240, visibility: 1 }; };
@@ -103,7 +103,8 @@ const server = http.createServer((req, res) => {
           const direction = Math.PI / 2 + angle * Math.PI / 180;
           const hipX = x + 55 * Math.cos(direction), hipY = 125 + 55 * Math.sin(direction);
           set(side.knee, x, 125); set(side.ankle, x, 180);
-          set(side.hip, hipX, hipY); set(side.shoulder, hipX, hipY - 50);
+          const radians = lean * Math.PI / 180;
+          set(side.hip, hipX, hipY); set(side.shoulder, hipX + 50 * Math.sin(radians), hipY - 50 * Math.cos(radians));
         });
         window.__pose = points;
         return window.__detections;
@@ -114,7 +115,8 @@ const server = http.createServer((req, res) => {
     const tracking = () => page.waitForFunction(() => document.querySelector('#tracking-status').textContent === 'АНАЛИЗ АКТИВЕН');
     async function feedExercise(angles = [146, 134, 95, 110, 146]) {
       for (const angle of angles) {
-        const oldCount = await page.evaluate((value) => window.__setAngle(value), angle);
+        const oldCount = await page.evaluate((value) => typeof value === 'number'
+          ? window.__setAngle(value) : window.__setAngle(value.angle, value.lean), angle);
         await page.waitForFunction((previous) => window.__detections > previous, oldCount, { timeout: 5000 });
       }
     }
@@ -328,31 +330,36 @@ const server = http.createServer((req, res) => {
     assert.equal(await page.locator('#rep-target').textContent(), '∞');
     assert.equal(await page.locator('#rep-progress').isHidden(), true);
     await feedExercise([175, 130, 110, 114, 140, 175]);
-    assert.equal(await page.locator('#rep-count').textContent(), '0', 'недосед не считается повтором');
-    await page.waitForFunction(() => document.querySelector('#squat-feedback').textContent.includes('Повтор не засчитан'));
+    assert.equal(await page.locator('#rep-count').textContent(), '1', 'недосед засчитывается');
+    await page.waitForFunction(() => document.querySelector('#squat-feedback').textContent.includes('Недосед'));
+    assert.equal(await page.locator('#advice-banner').getAttribute('data-level'), 'warning');
     // Реальная длинная подсказка не должна перекрывать HUD даже на маленьких экранах.
     assert.equal(await page.locator('#advice-banner').getAttribute('tabindex'), '0');
     for (const screen of screens) { await page.setViewportSize(screen); await activeLayout(screen); }
     await page.setViewportSize(screens[0]);
+    // Небольшой наклон показывает жёлтую подсказку, но не снижает чистоту.
+    await feedExercise([175, { angle: 130, lean: 51 }]);
+    await page.waitForFunction(() => document.querySelector('#advice-banner').dataset.level === 'warning'
+      && document.querySelector('#squat-feedback').textContent.includes('Наклон корпуса близок'));
+    await feedExercise([{ angle: 92, lean: 51 }, { angle: 110, lean: 51 }, { angle: 175, lean: 51 }]);
     await feedExercise();
-    await feedExercise();
-    await page.waitForFunction(() => document.querySelector('#rep-count').textContent === '2');
+    await page.waitForFunction(() => document.querySelector('#rep-count').textContent === '3');
     await page.locator('#videoFileInput').setInputFiles(fixture);
     await tracking();
-    assert.equal(await page.locator('#rep-count').textContent(), '2');
+    assert.equal(await page.locator('#rep-count').textContent(), '3');
     assert.equal(await page.locator('#rep-target').textContent(), '∞');
     await page.click('#toggle-camera');
     await tracking();
-    assert.equal(await page.locator('#rep-count').textContent(), '2');
+    assert.equal(await page.locator('#rep-count').textContent(), '3');
     await page.click('#finish-workout');
     await open('#workout-results');
     assert.equal(await page.locator('#results-status').textContent(), 'ПОДХОД ЗАВЕРШЁН');
-    assert.equal(await page.locator('#results-reps').textContent(), '2');
+    assert.equal(await page.locator('#results-reps').textContent(), '3');
     assert.equal(await page.locator('#results-goal').textContent(), 'без цели');
     assert.equal(await page.evaluate(() => window.__audioStarts), 2, 'ручное завершение не добавляет сигнал');
-    assert.equal(await page.locator('#results-score-value').textContent(), '100');
-    assert.equal(await page.locator('#results-grade').textContent(), 'Отличная форма');
-    assert.equal(await page.locator('#results-clean').textContent(), '2 / 2');
+    assert.equal(await page.locator('#results-score-value').textContent(), '66,6');
+    assert.equal(await page.locator('#results-grade').textContent(), 'Требует внимания');
+    assert.equal(await page.locator('#results-clean').textContent(), '2 / 3');
     assert.match(await page.locator('#results-error-list').textContent(), /Недостаточная глубина приседания.*1 попытка/);
     assert.match(await page.locator('#results-coach').textContent(), /комфортной амплитуде/);
 
