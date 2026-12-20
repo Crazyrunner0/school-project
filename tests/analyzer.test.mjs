@@ -69,95 +69,102 @@ function mirror(pose) {
   return pose.map((point) => ({ ...point, x: 1 - point.x }));
 }
 
-test('публичный результат и пороги фаз: 160 и 140 градусов строго на границе', () => {
+test('строгие границы 145°, 135° и 100° и полный цикл приседания', () => {
   const analyzer = withAnalyzer();
   let result = analyzer.update(makePose(90));
   assert.deepEqual(Object.keys(result), ['repCount', 'currentPhase', 'currentErrors', 'feedbackMessage']);
   assert.equal(result.currentPhase, PHASE.WAITING);
   assert.equal(result.repCount, 0);
-  assert.equal(feed(analyzer, 160).currentPhase, PHASE.WAITING);
-  assert.equal(feed(analyzer, 161).currentPhase, PHASE.STANDING);
-  assert.equal(feed(analyzer, 140).currentPhase, PHASE.STANDING);
-  assert.equal(feed(analyzer, 139).currentPhase, PHASE.DESCENDING);
-  assert.equal(feed(analyzer, 120).currentPhase, PHASE.DESCENDING);
-  assert.equal(feed(analyzer, 95).currentPhase, PHASE.DESCENDING);
-  result = feed(analyzer, 99);
-  assert.equal(result.currentPhase, PHASE.BOTTOM);
+  assert.equal(feed(analyzer, 145).currentPhase, PHASE.WAITING);
+  assert.equal(feed(analyzer, 145.01).currentPhase, PHASE.STANDING);
+  assert.equal(feed(analyzer, 135).currentPhase, PHASE.STANDING);
+  assert.equal(feed(analyzer, 134.99).currentPhase, PHASE.DESCENDING);
+  assert.equal(feed(analyzer, 100).currentPhase, PHASE.DESCENDING);
+  assert.equal(feed(analyzer, 99.99).currentPhase, PHASE.BOTTOM);
+  result = feed(analyzer, 145);
+  assert.equal(result.currentPhase, PHASE.ASCENDING);
   assert.equal(result.repCount, 0);
-  assert.equal(feed(analyzer, 105).currentPhase, PHASE.ASCENDING);
-  assert.equal(feed(analyzer, 160).currentPhase, PHASE.ASCENDING);
-  result = feed(analyzer, 161);
+  result = feed(analyzer, 145.01);
   assert.equal(result.currentPhase, PHASE.STANDING);
   assert.equal(result.repCount, 1);
   assert.equal(feed(analyzer, 175).repCount, 1);
 
-  feed(analyzer, 135);
-  feed(analyzer, 88);
-  feed(analyzer, 92);
-  feed(analyzer, 120);
-  assert.equal(feed(analyzer, 175).repCount, 2);
+  // Низ наблюдался, хотя все промежуточные кадры пропущены.
+  assert.equal(feed(analyzer, 95).currentPhase, PHASE.BOTTOM);
+  assert.equal(feed(analyzer, 146).repCount, 2);
   assert.equal(feed(analyzer, 175).repCount, 2);
 });
 
-test('пауза внизу определяет фазу BOTTOM, а не считает повтор сразу', () => {
+test('нижняя точка подтверждается сразу при угле меньше 100°, без ожидания разворота', () => {
   const analyzer = withAnalyzer();
   feed(analyzer, 175);
   feed(analyzer, 130);
-  for (let i = 0; i < 5; i += 1) assert.equal(feed(analyzer, 89).currentPhase, PHASE.DESCENDING);
-  let result = feed(analyzer, 89);
-  assert.equal(result.currentPhase, PHASE.BOTTOM);
-  assert.equal(result.repCount, 0);
-  assert.match(result.feedbackMessage, /целевая глубина/i);
+  for (let i = 0; i < 6; i += 1) {
+    const result = feed(analyzer, 89);
+    assert.equal(result.currentPhase, PHASE.BOTTOM);
+    assert.equal(result.repCount, 0);
+    assert.match(result.feedbackMessage, /целевая глубина/i);
+  }
   assert.equal(feed(analyzer, 93).currentPhase, PHASE.ASCENDING);
-  result = feed(analyzer, 175);
-  assert.equal(result.repCount, 1);
-  assert.equal(result.currentPhase, PHASE.STANDING);
+  assert.equal(feed(analyzer, 175).repCount, 1);
 });
 
-test('глубина: >100° — ошибка, 100° — не ошибка, до 90° — целевая', () => {
-  for (const [angle, shallow] of [[101, true], [100.01, true], [100, false], [95, false], [90, false], [80, false]]) {
+test('глубина строго ниже 100° обязательна для зачёта', () => {
+  for (const [angle, counted] of [[101, false], [100.01, false], [100, false], [99.99, true], [95, true], [80, true]]) {
     const analyzer = withAnalyzer();
-    const result = reachBottom(analyzer, angle);
-    assert.equal(result.currentPhase, PHASE.BOTTOM);
-    assert.equal(result.currentErrors.includes(ERROR.SHALLOW), shallow, `угол ${angle}`);
-    if (angle <= 90) assert.match(result.feedbackMessage, /целевая глубина/i);
+    feed(analyzer, 175);
+    feed(analyzer, 130);
+    const low = feed(analyzer, angle);
+    assert.equal(low.currentPhase, counted ? PHASE.BOTTOM : PHASE.DESCENDING, `низ ${angle}`);
+    const result = feed(analyzer, 175);
+    assert.equal(result.repCount, counted ? 1 : 0, `зачёт ${angle}`);
+    assert.equal(result.currentErrors.includes(ERROR.SHALLOW), !counted, `ошибка ${angle}`);
   }
 });
 
-test('ошибка глубины сохраняется в сообщении после повтора, в том числе при пропущенном подъёме', () => {
+test('недосед не засчитывается даже при пропущенном кадре подъёма и даёт подсказку', () => {
   const analyzer = withAnalyzer();
   feed(analyzer, 175);
   feed(analyzer, 130);
-  let result = feed(analyzer, 175); // минимум и стойка между двумя обработанными кадрами
-  assert.equal(result.repCount, 1);
+  let result = feed(analyzer, 175);
+  assert.equal(result.repCount, 0);
   assert.equal(result.currentPhase, PHASE.STANDING);
   assert.ok(result.currentErrors.includes(ERROR.SHALLOW));
-  assert.match(result.feedbackMessage, /Повтор засчитан.*Глубина недостаточна/i);
+  assert.match(result.feedbackMessage, /Повтор не засчитан.*Глубина недостаточна/i);
   result = feed(analyzer, 175);
-  assert.equal(result.repCount, 1);
+  assert.equal(result.repCount, 0);
   assert.ok(!result.currentErrors.includes(ERROR.SHALLOW));
   assert.match(result.feedbackMessage, /Глубина недостаточна/i);
   result = feed(analyzer, 130);
-  assert.doesNotMatch(result.feedbackMessage, /Повтор засчитан/i);
+  assert.doesNotMatch(result.feedbackMessage, /Повтор не засчитан/i);
 });
 
-test('после паузы можно продолжить опускание; при медленном повторном снижении учитывается новый минимум', () => {
+test('глубина после неглубокого плато подтверждается даже без разворота на 3°', () => {
+  const analyzer = withAnalyzer();
+  feed(analyzer, 146);
+  feed(analyzer, 130);
+  for (let i = 0; i < 6; i += 1) feed(analyzer, 100.1);
+  assert.equal(analyzer.currentPhase, PHASE.ASCENDING);
+  assert.equal(feed(analyzer, 99.99).currentPhase, PHASE.BOTTOM);
+  assert.equal(feed(analyzer, 146).repCount, 1);
+});
+
+test('недосед можно исправить до возвращения в стойку; дрожание не начинает повтор заново', () => {
   const analyzer = withAnalyzer();
   feed(analyzer, 175);
   feed(analyzer, 130);
   for (let i = 0; i < 6; i += 1) feed(analyzer, 110);
-  assert.equal(analyzer.currentPhase, PHASE.BOTTOM);
-  assert.equal(feed(analyzer, 109).currentPhase, PHASE.BOTTOM);
-  assert.equal(feed(analyzer, 108).currentPhase, PHASE.BOTTOM);
+  assert.equal(analyzer.currentPhase, PHASE.ASCENDING); // плато без глубины
+  assert.equal(feed(analyzer, 109).currentPhase, PHASE.ASCENDING);
+  assert.equal(feed(analyzer, 108).currentPhase, PHASE.ASCENDING);
   assert.equal(feed(analyzer, 106).currentPhase, PHASE.DESCENDING);
-  assert.equal(feed(analyzer, 110).currentPhase, PHASE.BOTTOM);
-  assert.equal(feed(analyzer, 115).currentPhase, PHASE.ASCENDING);
+  assert.equal(feed(analyzer, 110).currentPhase, PHASE.ASCENDING);
+  feed(analyzer, 115);
   feed(analyzer, 120);
   feed(analyzer, 119);
   feed(analyzer, 118);
   assert.equal(feed(analyzer, 116).currentPhase, PHASE.DESCENDING);
-  feed(analyzer, 80);
-  const bottom = feed(analyzer, 84);
+  const bottom = feed(analyzer, 80);
   assert.equal(bottom.currentPhase, PHASE.BOTTOM);
   assert.ok(!bottom.currentErrors.includes(ERROR.SHALLOW));
   assert.match(bottom.feedbackMessage, /целевая глубина/i);
@@ -199,7 +206,7 @@ test('одновременно выявленные ошибки доступн�
   feed(analyzer, 130, options);
   feed(analyzer, 110, options);
   const result = feed(analyzer, 114, options);
-  assert.equal(result.currentPhase, PHASE.BOTTOM);
+  assert.equal(result.currentPhase, PHASE.ASCENDING);
   assert.ok(result.currentErrors.includes(ERROR.SHALLOW));
   assert.ok(result.currentErrors.includes(ERROR.BACK_LEAN));
   assert.ok(result.currentErrors.includes(ERROR.KNEES_INWARD));
@@ -304,7 +311,7 @@ test('ненадёжные точки пропускаются, а угол ус
   let result = analyzer.update(makePose(0, { leftAngle: 80, rightAngle: 130 }));
   assert.equal(result.currentPhase, PHASE.DESCENDING);
   result = analyzer.update(makePose(0, { leftAngle: 84, rightAngle: 134 }));
-  assert.equal(result.currentPhase, PHASE.BOTTOM);
+  assert.equal(result.currentPhase, PHASE.ASCENDING);
   assert.ok(result.currentErrors.includes(ERROR.SHALLOW)); // среднее 105°
 
   const oneSide = withAnalyzer();
@@ -312,34 +319,38 @@ test('ненадёжные точки пропускаются, а угол ус
   const pose = makePose(90);
   pose[26].visibility = 0.49;
   result = oneSide.update(pose);
-  assert.equal(result.currentPhase, PHASE.DESCENDING);
+  assert.equal(result.currentPhase, PHASE.BOTTOM);
   pose[25].presence = 0.49;
   result = oneSide.update(pose);
   assert.match(result.feedbackMessage, /покажите камере/i);
 });
 
-test('при длительной потере позы незавершённый повтор прерывается, но счётчик сохраняется', () => {
+test('потеря человека отменяет попытку сразу, а потеря суставов — после 10 кадров', () => {
   const analyzer = withAnalyzer();
   reachBottom(analyzer, 80);
   feed(analyzer, 110);
   assert.equal(feed(analyzer, 175).repCount, 1);
   feed(analyzer, 130);
   feed(analyzer, 85);
+  const missingPoints = makePose(85);
+  missingPoints[25].visibility = 0;
+  missingPoints[26].visibility = 0;
   for (let i = 0; i < 9; i += 1) {
-    const missing = analyzer.update(null);
-    assert.equal(missing.currentPhase, PHASE.DESCENDING);
+    const missing = analyzer.update(missingPoints);
+    assert.equal(missing.currentPhase, PHASE.BOTTOM);
     assert.equal(missing.repCount, 1);
     assert.deepEqual(missing.currentErrors, []);
   }
-  const missing = analyzer.update([]);
-  assert.equal(missing.currentPhase, PHASE.WAITING);
-  assert.equal(missing.repCount, 1);
-  let result = feed(analyzer, 175);
-  assert.equal(result.currentPhase, PHASE.STANDING);
-  assert.equal(result.repCount, 1);
+  assert.equal(analyzer.update(missingPoints).currentPhase, PHASE.WAITING);
+  assert.equal(feed(analyzer, 175).repCount, 1);
+  feed(analyzer, 85);
+  assert.equal(analyzer.update(null).currentPhase, PHASE.WAITING);
+  assert.equal(feed(analyzer, 175).repCount, 1);
+  feed(analyzer, 85);
+  assert.equal(analyzer.update([]).currentPhase, PHASE.WAITING);
+  assert.equal(feed(analyzer, 175).repCount, 1);
   analyzer.resetTracking();
-  result = feed(analyzer, 175);
-  assert.equal(result.repCount, 1);
+  assert.equal(feed(analyzer, 175).repCount, 1);
   analyzer.reset();
   assert.equal(feed(analyzer, 175).repCount, 0);
 });
@@ -364,10 +375,10 @@ test('аналитика: приседания, временные подска�
   const stats = trackWorkout(exercise, 'squat');
   for (const angle of [175, 130, 90, 94, 120, 175, 130, 110, 114, 140, 175]) feed(exercise, angle);
   const result = stats.snapshot(4000, exercise.repCount);
-  assert.equal(exercise.repCount, 2);
+  assert.equal(exercise.repCount, 1);
   assert.equal(result.cleanReps, 1);
-  assert.equal(result.flaggedReps, 1);
-  assert.equal(result.scorePercent, 50);
+  assert.equal(result.flaggedReps, 0);
+  assert.equal(result.scorePercent, 100);
   assert.equal(result.errors.find((item) => item.name === ERROR.SHALLOW)?.count, 1);
   assertAllRecommendations('squat', ERROR);
 });

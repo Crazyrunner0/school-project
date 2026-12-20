@@ -24,6 +24,11 @@
       <canvas id="overlay" width="1280" height="720"></canvas>
     </div>
 
+    <aside class="debug-overlay" id="debug-overlay" aria-label="Отладочные данные анализа; панель можно прокручивать" tabindex="0" data-expanded="true" hidden>
+      <button class="debug-toggle" id="debug-toggle" type="button" aria-expanded="true" aria-controls="debug-data">DEBUG OVERLAY</button>
+      <pre id="debug-data" aria-live="off"></pre>
+    </aside>
+
     <div class="interface" id="interface" data-source="camera">
       <header class="topbar" id="topbar" data-workout="idle">
         <div class="brand" aria-label="Motion, анализ движения">

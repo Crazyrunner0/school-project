@@ -78,38 +78,59 @@ test('базовый интерфейс update(landmarks) использует p
   assert.equal(result.repCount, 1);
 });
 
-test('низ без предшествующего верха не засчитывается; верх строго больше 155°', () => {
+test('верх строго больше 145°, начало спуска строго меньше 135°', () => {
   const pushup = analyzer();
   assert.equal(feed(pushup, { angle: 90 }, 0).currentPhase, PHASE.WAITING);
-  assert.equal(feed(pushup, { angle: 155 }, 100).currentPhase, PHASE.WAITING);
-  const top = feed(pushup, { angle: 155.01 }, 200);
-  assert.equal(top.currentPhase, PHASE.TOP);
-  assert.equal(top.repCount, 0);
+  assert.equal(feed(pushup, { angle: 145 }, 100).currentPhase, PHASE.WAITING);
+  assert.equal(feed(pushup, { angle: 145.01 }, 200).currentPhase, PHASE.TOP);
+  assert.equal(feed(pushup, { angle: 135 }, 300).currentPhase, PHASE.TOP);
+  assert.equal(feed(pushup, { angle: 134.99 }, 400).currentPhase, PHASE.DESCENDING);
 });
 
-for (const bottom of [89.99, 90, 90.01, 110]) {
-  test(`глубокая нижняя точка ≤90°: ${bottom}°`, () => {
+for (const bottom of [99.99, 100, 100.01, 110]) {
+  test(`нижняя точка строго меньше 100°: ${bottom}°`, () => {
     const pushup = analyzer();
     feed(pushup, {}, 0);
     const low = feed(pushup, { angle: bottom }, 100);
-    assert.equal(low.currentPhase, bottom <= 90 ? PHASE.BOTTOM : PHASE.DESCENDING);
+    assert.equal(low.currentPhase, bottom < 100 ? PHASE.BOTTOM : PHASE.DESCENDING);
     const up = feed(pushup, { angle: 130 }, 200);
-    assert.equal(up.currentErrors.includes(ERROR.SHALLOW), bottom > 90);
+    assert.equal(up.currentErrors.includes(ERROR.SHALLOW), bottom >= 100);
     const result = feed(pushup, {}, 300);
-    assert.equal(result.repCount, bottom <= 90 ? 1 : 0);
-    assert.equal(result.currentErrors.includes(ERROR.SHALLOW), bottom > 90);
-    if (bottom > 90) assert.match(result.feedbackMessage, /Отжимайтесь глубже.*не засчитан/i);
+    assert.equal(result.repCount, bottom < 100 ? 1 : 0);
+    assert.equal(result.currentErrors.includes(ERROR.SHALLOW), bottom >= 100);
+    if (bottom >= 100) assert.match(result.feedbackMessage, /Отжимайтесь глубже.*не засчитан/i);
   });
 }
 
-test('даже после подтверждённой глубины 155° не завершает повтор, 155.01° завершает', () => {
+test('после наблюдавшегося низа 145° не завершает повтор, а 145.01° завершает', () => {
   const pushup = analyzer();
   feed(pushup, {}, 0);
-  feed(pushup, { angle: 80 }, 100);
-  const almost = feed(pushup, { angle: 155 }, 200);
+  feed(pushup, { angle: 99 }, 100);
+  const almost = feed(pushup, { angle: 145 }, 200);
   assert.equal(almost.currentPhase, PHASE.ASCENDING);
   assert.equal(almost.repCount, 0);
-  assert.equal(feed(pushup, { angle: 155.01 }, 300).repCount, 1);
+  assert.equal(feed(pushup, { angle: 145.01 }, 300).repCount, 1);
+});
+
+test('неизвестный низ не предполагается; наблюдаемый низ засчитывается и без промежуточного подъёма', () => {
+  const pushup = analyzer();
+  feed(pushup, { angle: 146 }, 0);
+  feed(pushup, { angle: 130 }, 100);
+  assert.equal(feed(pushup, { angle: 146 }, 200).repCount, 0);
+  feed(pushup, { angle: 99 }, 300);
+  assert.equal(feed(pushup, { angle: 146 }, 400).repCount, 1);
+});
+
+test('неглубокий разворот можно исправить до возврата наверх без переноса ошибки', () => {
+  const pushup = analyzer();
+  feed(pushup, {}, 0);
+  feed(pushup, { angle: 110 }, 100);
+  assert.ok(feed(pushup, { angle: 120 }, 200).currentErrors.includes(ERROR.SHALLOW));
+  const low = feed(pushup, { angle: 99 }, 300);
+  assert.equal(low.currentPhase, PHASE.BOTTOM);
+  assert.ok(!low.currentErrors.includes(ERROR.SHALLOW));
+  assert.equal(feed(pushup, {}, 400).repCount, 1);
+  assert.deepEqual(pushup.summaryAttempt.errors, []);
 });
 
 test('недостаточная глубина выявляется только при начале подъёма, а не на пути вниз', () => {
@@ -124,22 +145,22 @@ test('недостаточная глубина выявляется тольк�
   assert.equal(feed(pushup, {}, 300).repCount, 0);
 });
 
-test('незавершённый подъём ниже 150° при развороте предупреждает, но не засчитывается', () => {
-  for (const peak of [145, 149.99, 150, 154]) {
+test('разворот на 145° или ниже без полного верха предупреждает и не засчитывается', () => {
+  for (const peak of [140, 144.99, 145]) {
     const pushup = analyzer();
     feed(pushup, {}, 0);
     feed(pushup, { angle: 80 }, 100);
-    feed(pushup, { angle: peak }, 200);
+    assert.equal(feed(pushup, { angle: peak }, 200).repCount, 0);
     const reversal = feed(pushup, { angle: peak - 4 }, 300);
     assert.equal(reversal.repCount, 0);
     assert.equal(reversal.currentPhase, PHASE.WAITING);
-    assert.equal(reversal.currentErrors.includes(ERROR.SHORT_TOP), peak < 150, String(peak));
-    if (peak < 150) assert.match(reversal.feedbackMessage, /Выпрямляйте руки вверху/);
+    assert.ok(reversal.currentErrors.includes(ERROR.SHORT_TOP), String(peak));
+    assert.match(reversal.feedbackMessage, /Выпрямляйте руки вверху/);
     assert.equal(feed(pushup, {}, 400).repCount, 0);
   }
 });
 
-test('плато 600 мс ниже 150° даёт временную подсказку; продолженный подъём может быть чистым', () => {
+test('плато 600 мс не выше 145° даёт временную подсказку; продолженный подъём может быть чистым', () => {
   const pushup = analyzer();
   const stats = trackWorkout(pushup, 'pushup');
   feed(pushup, {}, 0);

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { browserModuleUrls } from './helpers/moduleLoader.mjs';
 
 // Загружаем реальный app.js в минимальном DOM без камеры и сторонних зависимостей.
-const { geometryUrl, analyzerUrl, factoryUrl, analyticsUrl } = await browserModuleUrls();
+const { geometryUrl, analyzerUrl, factoryUrl, analyticsUrl, debugUrl } = await browserModuleUrls();
 const { SQUAT_PHASE: PHASE, SQUAT_ERROR: ERROR } = await import(analyzerUrl);
 
 const strokes = [];
@@ -53,6 +53,7 @@ const appSource = (await readFile(new URL('../app.js', import.meta.url), 'utf8')
   .replace("'./analyzer.js'", `'${analyzerUrl}'`)
   .replace("'./exerciseFactory.js'", `'${factoryUrl}'`)
   .replace("'./workoutAnalytics.js'", `'${analyticsUrl}'`)
+  .replace("'./debugTelemetry.js'", `'${debugUrl}'`)
   + '\nexport { chooseAdvice, updateAdvice, resetAdvice, drawPose, selectExercise, currentAnalyzer as squatAnalyzer };'
   + '\nexport function setConnectionsForTest(value) { poseConnections = value; }'
   + '\nexport function activateWorkoutForTest() { workout.active = true; workout.goal = null; }'
@@ -67,7 +68,13 @@ function afterImportCleanup() {
   delete globalThis.window;
 }
 
-function status({ errors = [], phase = PHASE.DESCENDING, feedback = 'Опускайтесь подконтрольно.' } = {}) {
+function status({ errors = [], phase = PHASE.DESCENDING, feedback } = {}) {
+  if (feedback === undefined) {
+    feedback = errors.includes(ERROR.BACK_LEAN) ? 'Проверьте наклон корпуса: ориентир — не более 45° к вертикали кадра.'
+      : errors.includes(ERROR.SHALLOW) ? 'Глубина недостаточна: опуститесь ниже 100° в колене, если это комфортно.'
+        : errors.includes(ERROR.KNEES_INWARD) ? 'Не сводите колени внутрь: направляйте их к стопам.'
+          : phase === PHASE.ASCENDING ? 'Выпрямляйтесь до исходного положения.' : 'Опускайтесь подконтрольно.';
+  }
   return { repCount: 0, currentPhase: phase, currentErrors: errors, feedbackMessage: feedback };
 }
 function shown() {
@@ -79,7 +86,21 @@ test('подсказки различают отсутствие позы, ра�
   assert.equal(chooseAdvice(status({ feedback: 'Ракурс не определён: выберите вид спереди или сбоку.' })).level, 'neutral');
   assert.equal(chooseAdvice(status({ phase: PHASE.BOTTOM, feedback: 'Достигнута целевая глубина. Поднимайтесь.' })).level, 'good');
   assert.equal(chooseAdvice(status({ phase: PHASE.BOTTOM, feedback: 'Глубина близка к цели. Поднимайтесь.' })).level, 'warning');
-  assert.equal(chooseAdvice(status({ phase: PHASE.STANDING, feedback: 'Повтор засчитан. Глубина недостаточна: ориентир — около 90° в колене.' })).key, 'previous-shallow');
+  assert.equal(chooseAdvice(status({ phase: PHASE.STANDING, feedback: 'Повтор не засчитан. Глубина недостаточна: угол колена должен быть меньше 100°.' })).key, 'previous-shallow');
+});
+
+test('HUD показывает исходный feedbackMessage и обновляет его без продления времени предупреждения', () => {
+  resetAdvice();
+  const first = status({ errors: [ERROR.BACK_LEAN], feedback: 'Первая подсказка корпуса.' });
+  const second = status({ errors: [ERROR.BACK_LEAN], feedback: 'Уточнённая подсказка корпуса.' });
+  updateAdvice(first, 100);
+  assert.equal(shown().text, first.feedbackMessage);
+  updateAdvice(second, 1000);
+  assert.equal(shown().text, second.feedbackMessage);
+  updateAdvice(status(), 1899);
+  assert.equal(shown().text, second.feedbackMessage);
+  updateAdvice(status(), 1900);
+  assert.equal(shown().text, 'Опускайтесь подконтрольно.');
 });
 
 test('ошибки приоритетнее других сообщений; наклон важнее глубины и предупреждения коленей', () => {
@@ -123,11 +144,11 @@ test('краткая нижняя точка сразу показывает д�
   resetAdvice();
   updateAdvice(status(), 0);
   updateAdvice(status({ phase: PHASE.BOTTOM, feedback: 'Достигнута целевая глубина. Поднимайтесь.' }), 50);
-  assert.match(shown().text, /глубина достигнута/i);
+  assert.match(shown().text, /достигнута целевая глубина/i);
   updateAdvice(status({ phase: PHASE.ASCENDING }), 100);
-  assert.match(shown().text, /глубина достигнута/i);
+  assert.match(shown().text, /достигнута целевая глубина/i);
   updateAdvice(status({ phase: PHASE.ASCENDING }), 650);
-  assert.match(shown().text, /стойку/i);
+  assert.match(shown().text, /исходного положения/i);
 });
 
 test('обычные подсказки удерживаются 600 мс, сброс очищает старое предупреждение', () => {
@@ -137,7 +158,7 @@ test('обычные подсказки удерживаются 600 мс, сб�
   updateAdvice(status({ phase: PHASE.ASCENDING }), 699);
   assert.deepEqual(shown(), before);
   updateAdvice(status({ phase: PHASE.ASCENDING }), 700);
-  assert.match(shown().text, /стойку/i);
+  assert.match(shown().text, /исходного положения/i);
   updateAdvice(status({ errors: [ERROR.BACK_LEAN] }), 701);
   resetAdvice();
   assert.equal(shown().level, 'neutral');

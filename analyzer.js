@@ -22,10 +22,9 @@ const SIDES = [
   { shoulder: 12, hip: 24, knee: 26, ankle: 28, heel: 30, toe: 32 }
 ];
 const VISIBILITY = 0.5;
-const STANDING_ANGLE = 160;
-const DESCENDING_ANGLE = 140;
+const STANDING_ANGLE = 145;
+const DESCENDING_ANGLE = 135;
 const DEPTH_ANGLE = 100;
-const TARGET_DEPTH = 90;
 const MAX_BACK_LEAN = 45;
 const REVERSAL = 3;
 const PLATEAU_FRAMES = 6;
@@ -178,11 +177,17 @@ export class SquatAnalyzer {
     this.missingFrames = 0;
     this.completedMessage = '';
     this.highlightedSegments = [];
+    this.debugMeasurements = null;
   }
 
   // Сегменты текущего кадра для визуализации, без изменения формата update().
   getHighlightedSegments() {
     return this.highlightedSegments;
+  }
+
+  // Последние измерения именно этого автомата; не участвуют в подсчёте.
+  getDebugMeasurements() {
+    return this.debugMeasurements;
   }
 
   reset() {
@@ -196,17 +201,23 @@ export class SquatAnalyzer {
     this.localMaximum = null;
     this.minimumKneeAngle = newRep ? angle : Math.min(this.minimumKneeAngle, angle);
     this.recentAngles = [angle];
-    this.reachedBottom = false;
+    if (newRep) this.reachedBottom = false;
     this.completedMessage = '';
+    // Первый кадр спуска может сразу оказаться ниже порога глубины.
+    if (angle < DEPTH_ANGLE) {
+      this.reachedBottom = true;
+      this.currentPhase = SQUAT_PHASE.BOTTOM;
+    }
   }
 
-  finishRep() {
-    this.repCount += 1;
+  finishAttempt() {
+    const counted = this.reachedBottom;
+    if (counted) this.repCount += 1;
     this.currentPhase = SQUAT_PHASE.STANDING;
-    this.justFinishedShallow = this.minimumKneeAngle > DEPTH_ANGLE + EPSILON;
-    this.completedMessage = this.justFinishedShallow
-      ? 'Повтор засчитан. Глубина недостаточна: ориентир — около 90° в колене.'
-      : 'Повтор засчитан. Можно начинать следующий.';
+    this.justFinishedShallow = !counted;
+    this.completedMessage = counted
+      ? 'Повтор засчитан. Можно начинать следующий.'
+      : 'Повтор не засчитан. Глубина недостаточна: угол колена должен быть меньше 100°.';
     this.minimumKneeAngle = null;
     this.localMinimum = null;
     this.localMaximum = null;
@@ -218,12 +229,12 @@ export class SquatAnalyzer {
     this.justFinishedShallow = false;
     switch (this.currentPhase) {
       case SQUAT_PHASE.WAITING:
-        // Сначала нужна исходная стойка: иначе подъём из кадра не станет ложным повтором.
-        if (angle > STANDING_ANGLE + EPSILON) this.currentPhase = SQUAT_PHASE.STANDING;
+        // Без наблюдавшейся исходной стойки подъём не станет повтором.
+        if (angle > STANDING_ANGLE) this.currentPhase = SQUAT_PHASE.STANDING;
         break;
 
       case SQUAT_PHASE.STANDING:
-        if (angle < DESCENDING_ANGLE - EPSILON) this.startDescent(angle, true);
+        if (angle < DESCENDING_ANGLE) this.startDescent(angle, true);
         break;
 
       case SQUAT_PHASE.DESCENDING: {
@@ -233,40 +244,42 @@ export class SquatAnalyzer {
         if (this.recentAngles.length > PLATEAU_FRAMES) this.recentAngles.shift();
         const plateau = this.recentAngles.length === PLATEAU_FRAMES
           && Math.max(...this.recentAngles) - Math.min(...this.recentAngles) <= PLATEAU_RANGE;
-        // Минимум подтверждается разворотом движения или короткой паузой внизу.
-        if (angle >= this.localMinimum + REVERSAL || plateau) {
-          this.currentPhase = SQUAT_PHASE.BOTTOM;
+        if (angle < DEPTH_ANGLE) {
           this.reachedBottom = true;
-          // При пропущенных кадрах подъём мог сразу закончиться в стойке.
-          if (angle > STANDING_ANGLE + EPSILON) this.finishRep();
+          this.currentPhase = SQUAT_PHASE.BOTTOM;
+        } else if (angle > STANDING_ANGLE) {
+          // Возврат без наблюдавшегося низа — завершённая, но незасчитанная попытка.
+          this.finishAttempt();
+        } else if (angle >= this.localMinimum + REVERSAL || plateau) {
+          // Разворот или плато до достижения глубины дают подсказку, но не BOTTOM.
+          this.currentPhase = SQUAT_PHASE.ASCENDING;
+          this.localMaximum = angle;
         }
         break;
       }
 
       case SQUAT_PHASE.BOTTOM:
-        if (angle < this.localMinimum - REVERSAL) {
-          // После краткой паузы человек продолжил опускаться.
-          this.startDescent(angle, false);
-        } else {
-          // Сохраняем минимум, на котором была подтверждена нижняя точка:
-          // постепенное движение вниз тоже должно накопить порог разворота.
-          this.minimumKneeAngle = Math.min(this.minimumKneeAngle, angle);
-          if (angle > STANDING_ANGLE + EPSILON) {
-            this.finishRep();
-          } else if (angle >= this.localMinimum + REVERSAL) {
-            this.currentPhase = SQUAT_PHASE.ASCENDING;
-            this.localMaximum = angle;
-          }
+        this.localMinimum = Math.min(this.localMinimum, angle);
+        this.minimumKneeAngle = Math.min(this.minimumKneeAngle, angle);
+        if (angle > STANDING_ANGLE) {
+          // При пропуске кадров можно перейти из низа сразу в стойку.
+          this.finishAttempt();
+        } else if (angle >= this.localMinimum + REVERSAL) {
+          this.currentPhase = SQUAT_PHASE.ASCENDING;
+          this.localMaximum = angle;
         }
         break;
 
       case SQUAT_PHASE.ASCENDING:
-        if (angle > STANDING_ANGLE + EPSILON) {
-          this.finishRep();
+        if (!this.reachedBottom && angle < DEPTH_ANGLE) {
+          // Даже после неглубокого плато порог глубины подтверждается сразу.
+          this.startDescent(angle, false);
+        } else if (angle > STANDING_ANGLE) {
+          this.finishAttempt();
         } else {
           this.localMaximum = Math.max(this.localMaximum, angle);
           if (angle < DESCENDING_ANGLE && angle <= this.localMaximum - REVERSAL) {
-            // Повтор не окончен: сравниваем с максимумом подъёма, а не с одним кадром.
+            // Можно продолжить спуск до возврата наверх; ранее достигнутый низ сохраняется.
             this.startDescent(angle, false);
           }
         }
@@ -277,11 +290,27 @@ export class SquatAnalyzer {
   update(landmarks) {
     const sides = SIDES.map((side) => measureSide(landmarks, side, this.frameWidth, this.frameHeight));
     const kneeAngles = sides.map((side) => side.kneeAngle).filter((angle) => angle !== null);
+    const kneeAngle = kneeAngles.length
+      ? kneeAngles.reduce((sum, angle) => sum + angle, 0) / kneeAngles.length : null;
+    // kneeAngle — точное значение, передаваемое в advancePhase. Угол таза
+    // добавлен только для диагностики; автомат его не использует.
+    const debugMeasurements = {
+      kneeAngle,
+      sides: sides.map((side) => ({
+        kneeAngle: side.kneeAngle,
+        hipAngle: findAngle(side.shoulder, side.hip, side.knee),
+        trunkAngle: side.backAngle
+      }))
+    };
     if (!kneeAngles.length) {
       this.highlightedSegments = [];
       this.missingFrames += 1;
-      // Краткую потерю точки пережидаем, а длительную прерываем без ложного повтора.
-      if (this.missingFrames >= MAX_MISSING_FRAMES) this.resetTracking();
+      // Если человека нет вообще, отменяем попытку сразу. Краткую потерю
+      // отдельных суставов можно переждать, длительную — нет.
+      if (!Array.isArray(landmarks) || !landmarks.length || this.missingFrames >= MAX_MISSING_FRAMES) {
+        this.resetTracking();
+      }
+      this.debugMeasurements = debugMeasurements;
       return {
         repCount: this.repCount,
         currentPhase: this.currentPhase,
@@ -291,13 +320,12 @@ export class SquatAnalyzer {
     }
 
     this.missingFrames = 0;
-    const kneeAngle = kneeAngles.reduce((sum, angle) => sum + angle, 0) / kneeAngles.length;
+    this.debugMeasurements = debugMeasurements;
     this.advancePhase(kneeAngle);
     const view = this.view === 'auto' ? inferView(sides) : this.view;
     const errors = [];
 
-    if (this.justFinishedShallow || (this.reachedBottom && this.minimumKneeAngle > DEPTH_ANGLE + EPSILON
-      && (this.currentPhase === SQUAT_PHASE.BOTTOM || this.currentPhase === SQUAT_PHASE.ASCENDING))) {
+    if (this.justFinishedShallow || (!this.reachedBottom && this.currentPhase === SQUAT_PHASE.ASCENDING)) {
       errors.push(SQUAT_ERROR.SHALLOW);
     }
     if (sides.some((side) => side.backAngle !== null && side.backAngle > MAX_BACK_LEAN + EPSILON)) {
@@ -326,7 +354,7 @@ export class SquatAnalyzer {
     } else if (errors.includes(SQUAT_ERROR.SHALLOW)) {
       feedbackMessage = this.justFinishedShallow
         ? this.completedMessage
-        : 'Глубина недостаточна: ориентир — около 90° в колене.';
+        : 'Глубина недостаточна: опуститесь ниже 100° в колене, если это комфортно.';
     } else if (this.currentPhase === SQUAT_PHASE.WAITING) {
       feedbackMessage = 'Встаньте прямо, чтобы начать отсчёт.';
     } else if (kneeAngle < 150 && view === 'unknown') {
@@ -340,9 +368,7 @@ export class SquatAnalyzer {
     } else if (this.currentPhase === SQUAT_PHASE.DESCENDING) {
       feedbackMessage = 'Опускайтесь подконтрольно.';
     } else if (this.currentPhase === SQUAT_PHASE.BOTTOM) {
-      feedbackMessage = this.minimumKneeAngle <= TARGET_DEPTH + EPSILON
-        ? 'Достигнута целевая глубина. Поднимайтесь.'
-        : 'Глубина близка к цели. Поднимайтесь.';
+      feedbackMessage = 'Достигнута целевая глубина. Поднимайтесь.';
     } else {
       feedbackMessage = 'Выпрямляйтесь до исходного положения.';
     }

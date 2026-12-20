@@ -23,12 +23,13 @@ const SIDES = Object.freeze({
   right: { shoulder: 12, elbow: 14, wrist: 16, hip: 24, ankle: 28 }
 });
 const MIN_VISIBILITY = 0.5;
-const TOP_ANGLE = 155;
-const BOTTOM_ANGLE = 90;
+const TOP_ANGLE = 145;
+const DESCENDING_ANGLE = 135;
+const BOTTOM_ANGLE = 100;
 const STRAIGHT_ANGLE = 160;
 const SAG_ANGLE = 150;
 const HIGH_HIP_ANGLE = 195;
-const SHORT_TOP_ANGLE = 150;
+const SHORT_TOP_ANGLE = TOP_ANGLE;
 const REVERSAL = 3;
 const PLATEAU_RANGE = 2;
 const PLATEAU_MS = 600;
@@ -153,7 +154,6 @@ export class PushUpAnalyzer {
     this.currentPhase = PUSHUP_PHASE.WAITING;
     this.activeSide = null;
     this.sideLocked = false;
-    this.topReference = null;
     this.attempt = null;
     this.highlightedPoints = [];
   }
@@ -254,22 +254,22 @@ export class PushUpAnalyzer {
     let cooldownBlocked = false;
     let shortTopPlateau = false;
     if (this.currentPhase === PUSHUP_PHASE.WAITING) {
-      if (angle > TOP_ANGLE + EPSILON) {
+      if (angle > TOP_ANGLE) {
         this.currentPhase = PUSHUP_PHASE.TOP;
         this.sideLocked = true;
-        this.topReference = angle;
       }
     } else if (this.currentPhase === PUSHUP_PHASE.TOP) {
-      this.topReference = Math.max(this.topReference ?? angle, angle);
-      if (angle <= TOP_ANGLE + EPSILON && this.topReference - angle >= REVERSAL - EPSILON) {
+      // Между 135° и 145° оставляем гистерезис, чтобы дрожание не начинало попытку.
+      if (angle < DESCENDING_ANGLE) {
         this.attempt = { minAngle: angle, maxAscent: null, plateauAngle: null, plateauSince: null,
-          reachedBottom: angle <= BOTTOM_ANGLE + EPSILON, errors: new Set(frameErrors) };
+          reachedBottom: angle < BOTTOM_ANGLE, errors: new Set(frameErrors) };
         this.currentPhase = this.attempt.reachedBottom ? PUSHUP_PHASE.BOTTOM : PUSHUP_PHASE.DESCENDING;
       }
     } else if (this.currentPhase === PUSHUP_PHASE.DESCENDING) {
       this.attempt.minAngle = Math.min(this.attempt.minAngle, angle);
-      if (angle <= BOTTOM_ANGLE + EPSILON) {
+      if (angle < BOTTOM_ANGLE) {
         this.attempt.reachedBottom = true;
+        this.attempt.errors.delete(PUSHUP_ERROR.SHALLOW);
         this.currentPhase = PUSHUP_PHASE.BOTTOM;
       } else if (angle >= this.attempt.minAngle + REVERSAL - EPSILON) {
         this.attempt.errors.add(PUSHUP_ERROR.SHALLOW);
@@ -293,9 +293,9 @@ export class PushUpAnalyzer {
         this.attempt.plateauAngle = angle;
         this.attempt.plateauSince = timestampMs;
       }
-      shortTopPlateau = angle < SHORT_TOP_ANGLE - EPSILON
+      shortTopPlateau = angle <= SHORT_TOP_ANGLE
         && timestampMs - this.attempt.plateauSince >= PLATEAU_MS;
-      if (angle > TOP_ANGLE + EPSILON) {
+      if (angle > TOP_ANGLE) {
         cooldownBlocked = this.attempt.reachedBottom && this.lastRepTimestampMs !== null
           && timestampMs - this.lastRepTimestampMs < COOLDOWN_MS;
         const counted = this.attempt.reachedBottom && !cooldownBlocked;
@@ -305,13 +305,27 @@ export class PushUpAnalyzer {
         }
         completed = this.finishAttempt(counted, this.attempt.errors);
         this.currentPhase = PUSHUP_PHASE.TOP;
-        this.topReference = angle;
       } else if (this.attempt.maxAscent - angle >= REVERSAL - EPSILON) {
-        // До полного разгибания начался новый спуск: попытка не засчитана.
-        if (this.attempt.maxAscent < SHORT_TOP_ANGLE - EPSILON) this.attempt.errors.add(PUSHUP_ERROR.SHORT_TOP);
-        completed = this.finishAttempt(false, this.attempt.errors);
-        this.currentPhase = PUSHUP_PHASE.WAITING;
-        this.topReference = null;
+        if (!this.attempt.reachedBottom && angle < DESCENDING_ANGLE) {
+          // Неглубокий разворот можно исправить, продолжив тот же спуск.
+          this.attempt.minAngle = Math.min(this.attempt.minAngle, angle);
+          this.attempt.maxAscent = null;
+          this.attempt.plateauAngle = null;
+          this.attempt.plateauSince = null;
+          this.attempt.errors.delete(PUSHUP_ERROR.SHALLOW);
+          shortTopPlateau = false;
+          if (angle < BOTTOM_ANGLE) {
+            this.attempt.reachedBottom = true;
+            this.currentPhase = PUSHUP_PHASE.BOTTOM;
+          } else {
+            this.currentPhase = PUSHUP_PHASE.DESCENDING;
+          }
+        } else {
+          // После достигнутого низа новый спуск без верха завершает попытку.
+          if (this.attempt.maxAscent <= SHORT_TOP_ANGLE) this.attempt.errors.add(PUSHUP_ERROR.SHORT_TOP);
+          completed = this.finishAttempt(false, this.attempt.errors);
+          this.currentPhase = PUSHUP_PHASE.WAITING;
+        }
       }
     }
 
@@ -329,7 +343,7 @@ export class PushUpAnalyzer {
     }
     if (!message) {
       const notes = {
-        WAITING: 'Начните с выпрямленных рук: угол локтя больше 155°.',
+        WAITING: 'Начните с выпрямленных рук: угол локтя больше 145°.',
         TOP: 'Исходное положение определено. Опускайтесь подконтрольно.',
         DESCENDING: 'Опускайтесь подконтрольно.',
         BOTTOM: 'Нижняя точка достигнута. Поднимайтесь подконтрольно.',

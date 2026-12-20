@@ -4,7 +4,7 @@ import test from 'node:test';
 import { browserModuleUrls } from './helpers/moduleLoader.mjs';
 
 // Тестируем настоящий app.js с небольшим DOM-двойником, без камеры, CDN и сборки.
-const { geometryUrl, analyzerUrl, factoryUrl, analyticsUrl } = await browserModuleUrls();
+const { geometryUrl, analyzerUrl, factoryUrl, analyticsUrl, debugUrl } = await browserModuleUrls();
 
 class Element extends EventTarget {
   constructor(id) {
@@ -73,6 +73,7 @@ class Video extends Element {
     this.ended = false;
     this.seeking = false;
     this.loop = false;
+    this.playbackRate = 1;
     this.autoplay = true;
     this.error = null;
     this.playCalls = 0;
@@ -157,6 +158,7 @@ const appSource = (await readFile(new URL('../app.js', import.meta.url), 'utf8')
   .replace("'./analyzer.js'", `'${analyzerUrl}'`)
   .replace("'./exerciseFactory.js'", `'${factoryUrl}'`)
   .replace("'./workoutAnalytics.js'", `'${analyticsUrl}'`)
+  .replace("'./debugTelemetry.js'", `'${debugUrl}'`)
   + `\nexport { formatVideoTime, loadVideoFile, stopCamera, disposePoseLandmarker, currentAnalyzer as squatAnalyzer, currentAnalyzer, currentExerciseId, selectExercise, processPoseFrame, workout, updateWorkoutHUD, finishWorkout };
 export function setModelForTest(model) { poseLandmarker = model; poseConnections = []; }
 export function activateWorkoutForTest(goal = null) {
@@ -218,6 +220,7 @@ function reset() {
   video.seeking = false;
   video.currentTime = 0;
   video.duration = 5;
+  video.playbackRate = 1;
   video.videoWidth = 320;
   video.videoHeight = 240;
   video.error = null;
@@ -936,6 +939,7 @@ test('запоздавший результат модели из старого
   await wait(0);
   app.squatAnalyzer.currentPhase = 'ASCENDING';
   app.squatAnalyzer.minimumKneeAngle = 90;
+  app.squatAnalyzer.reachedBottom = true;
   app.squatAnalyzer.localMaximum = 150;
   callbacks[0]({ landmarks: [poseAtAngle(175)] });
   assert.equal(app.squatAnalyzer.repCount, 0);
@@ -1012,9 +1016,9 @@ function chooseExercise(id) {
 function nearSeconds(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} != ${expected}`);
 }
-function fileFrame(time) {
+function fileFrame(time, elapsedMs = 100) {
   video.currentTime = time;
-  clock += 100;
+  clock += elapsedMs;
   nextFrame();
 }
 
@@ -1148,7 +1152,7 @@ test('фон, закрытие настройки и pagehide не оставл�
 });
 
 for (const [id, pose] of Object.entries(holdPoses)) {
-  test(`${id}: файл учитывает медиавремя только между подтверждёнными кадрами; пауза, seek и Loop его не добавляют`, async () => {
+  test(`${id}: файл учитывает реальное время только между подтверждёнными кадрами; пауза, seek и Loop его не добавляют`, async () => {
     beginIdleTest();
     app.selectExercise(id);
     app.activateWorkoutForTest();
@@ -1156,8 +1160,8 @@ for (const [id, pose] of Object.entries(holdPoses)) {
     await loadFile(`${id}.webm`);
     assert.equal(app.currentAnalyzer.activeHoldTime, 0, 'первый кадр файла — только предпросмотр');
     fileFrame(0.1);
-    fileFrame(0.6);
-    fileFrame(1.1);
+    fileFrame(0.6, 500);
+    fileFrame(1.1, 500);
     nearSeconds(app.currentAnalyzer.activeHoldTime, 1);
     assert.equal(element('rep-count').textContent, '1');
     assert.equal(element('rep-count-label').textContent, 'СЕКУНД');
@@ -1170,7 +1174,7 @@ for (const [id, pose] of Object.entries(holdPoses)) {
     nearSeconds(app.currentAnalyzer.activeHoldTime, 1);
     await video.play();
     fileFrame(1.3); // первый кадр после паузы ничего не добавляет
-    fileFrame(1.8);
+    fileFrame(1.8, 500);
     nearSeconds(app.currentAnalyzer.activeHoldTime, 1.5);
 
     video.pause();
@@ -1184,24 +1188,24 @@ for (const [id, pose] of Object.entries(holdPoses)) {
     assert.equal(element('squat-phase').textContent, 'Пауза');
     await video.play();
     fileFrame(0.5);
-    fileFrame(1.0);
+    fileFrame(1.0, 500);
     nearSeconds(app.currentAnalyzer.activeHoldTime, 2);
 
     testPose = null;
-    fileFrame(1.5); // поза пропала
+    fileFrame(1.5, 500); // поза пропала
     testPose = pose();
-    fileFrame(2.0); // восстановление
+    fileFrame(2.0, 500); // восстановление
     nearSeconds(app.currentAnalyzer.activeHoldTime, 2);
-    fileFrame(2.5);
+    fileFrame(2.5, 500);
     nearSeconds(app.currentAnalyzer.activeHoldTime, 2.5);
-    fileFrame(4.0); // неизвестный промежуток больше maxFrameGapSeconds
+    fileFrame(4.0, 1500); // неизвестный промежуток больше maxFrameGapSeconds
     nearSeconds(app.currentAnalyzer.activeHoldTime, 2.5);
-    fileFrame(4.5);
+    fileFrame(4.5, 500);
     nearSeconds(app.currentAnalyzer.activeHoldTime, 3);
 
     fileFrame(0.1); // Loop без события seeking
     nearSeconds(app.currentAnalyzer.activeHoldTime, 3);
-    fileFrame(0.6);
+    fileFrame(0.6, 500);
     nearSeconds(app.currentAnalyzer.activeHoldTime, 3.5);
     const result = app.finishWorkout('manual');
     nearSeconds(result.activeHoldTime, 3.5);
@@ -1210,8 +1214,8 @@ for (const [id, pose] of Object.entries(holdPoses)) {
     assert.equal(element('results-metric-label').textContent, 'УДЕРЖАНИЕ, СЕК');
     assert.equal(element('results-reps').textContent, '3');
     assert.equal(element('results-goal').textContent, 'без цели');
-    assert.equal(result.analytics.confirmedWallMs, 700, 'сумма подтверждённых интервалов реального времени');
-    assert.ok(result.analytics.holdRatioPercent > 0 && result.analytics.holdRatioPercent < 2);
+    assert.equal(result.analytics.confirmedWallMs, 3500, 'сумма подтверждённых интервалов реального времени');
+    assert.ok(result.analytics.holdRatioPercent > 0 && result.analytics.holdRatioPercent < 10);
     assert.equal(result.analytics.scorePercent, null);
     assert.equal(element('results-score-value').textContent, '—');
     assert.equal(element('results-clean').textContent, '—');
@@ -1239,7 +1243,7 @@ for (const [id, pose] of Object.entries(holdPoses)) {
     assert.equal(stream.track.readyState, 'ended');
     nearSeconds(app.currentAnalyzer.activeHoldTime, 0.75);
     fileFrame(0.1);
-    fileFrame(0.6);
+    fileFrame(0.6, 500);
     nearSeconds(app.currentAnalyzer.activeHoldTime, 1.25);
   });
 
@@ -1295,7 +1299,7 @@ test('задержавшиеся результаты до паузы или в 
   pending.pop()({ landmarks: [testPose] }); // новый кадр приходит первым
   pending.pop()({ landmarks: [testPose] }); // старый результат игнорируется
   nearSeconds(app.currentAnalyzer.activeHoldTime, 0.1);
-  fileFrame(0.9);
+  fileFrame(0.9, 200);
   pending.pop()({ landmarks: [testPose] });
   nearSeconds(app.currentAnalyzer.activeHoldTime, 0.3);
 });
@@ -1490,6 +1494,103 @@ test('отжимания: пауза и предпросмотр после seek
   assert.equal(result.analytics.unknownReps, 0);
 });
 
+for (const [id, makePose] of [['squat', poseAtAngle], ['pushup', pushupPose]]) {
+  test(`${id}: первый скелет MediaPipe проходит через автомат в HUD, отсутствие человека отменяет попытку`, () => {
+    beginIdleTest();
+    app.selectExercise(id);
+    app.activateWorkoutForTest();
+    app.activateCameraForTest(makeStream());
+    if (id === 'pushup') { video.videoWidth = 1000; video.videoHeight = 600; }
+    const analyzer = app.currentAnalyzer;
+    const original = analyzer.update.bind(analyzer);
+    let used, result, poses;
+    analyzer.update = (landmarks, ...args) => {
+      used = landmarks;
+      result = original(landmarks, ...args);
+      return result;
+    };
+    app.setModelForTest({ detectForVideo(_video, _timestamp, callback) { callback({ landmarks: poses }); }, close() {} });
+    const frame = (angle, noPerson = false) => {
+      const first = noPerson ? null : makePose(angle);
+      poses = noPerson ? [] : [first, makePose(90)]; // вторая поза заведомо отличается от первой
+      video.currentTime += 0.1;
+      clock += 700;
+      app.processPoseFrame();
+      assert.equal(used, first);
+      return result;
+    };
+
+    assert.equal(frame(146).currentPhase, id === 'squat' ? 'STANDING' : 'TOP');
+    frame(130);
+    assert.equal(frame(99).currentPhase, 'BOTTOM');
+    assert.equal(frame(null, true).currentPhase, 'WAITING');
+    assert.equal(frame(146).repCount, 0); // прежний низ после потери человека не учитывается
+    assert.equal(frame(135).currentPhase, id === 'squat' ? 'STANDING' : 'TOP');
+    assert.equal(frame(134).currentPhase, 'DESCENDING');
+    assert.equal(frame(100.01).currentPhase, 'DESCENDING');
+    assert.equal(frame(99.99).currentPhase, 'BOTTOM');
+    assert.equal(frame(145).repCount, 0);
+    const completed = frame(146);
+    assert.equal(completed.repCount, 1);
+    assert.equal(element('rep-count').textContent, '1');
+    assert.equal(element('squat-feedback').textContent, completed.feedbackMessage);
+    assert.match(element('debug-data').textContent, /Raw Reps: 1/);
+    poses = [[], makePose(99)]; // пустой первый скелет не подменяем вторым
+    video.currentTime += 0.1;
+    clock += 700;
+    app.processPoseFrame();
+    assert.equal(used, null);
+    assert.equal(result.currentPhase, 'WAITING');
+    assert.equal(result.repCount, 1);
+  });
+}
+
+for (const [id, pose] of Object.entries(holdPoses)) {
+  test(`${id}: скорость ролика не заменяет секунды performance.now() медиавременем`, async () => {
+    beginIdleTest();
+    app.selectExercise(id);
+    app.activateWorkoutForTest();
+    testPose = pose();
+    await loadFile('rate.webm');
+    video.playbackRate = 0.25;
+    fileFrame(0.1);
+    fileFrame(0.2, 400);
+    fileFrame(0.3, 400);
+    nearSeconds(app.currentAnalyzer.activeHoldTime, 0.8); // в видео прошло всего 0,2 с
+    video.playbackRate = 2;
+    fileFrame(1.3, 500);
+    fileFrame(2.3, 500);
+    nearSeconds(app.currentAnalyzer.activeHoldTime, 1.8); // в видео прошло ещё 2 с
+    assert.equal(element('rep-count').textContent, '1'); // только полные секунды
+    const result = app.finishWorkout('manual');
+    assert.equal(result.analytics.confirmedWallMs, 1800);
+  });
+
+  test(`${id}: одинаковые и неупорядоченные часы, скачок файла вперёд не начисляются`, async () => {
+    beginIdleTest();
+    app.selectExercise(id);
+    app.activateWorkoutForTest();
+    testPose = pose();
+    await loadFile('clock.webm');
+    fileFrame(0.1, 0);
+    fileFrame(0.2, 0);
+    fileFrame(0.3, 0);
+    nearSeconds(app.currentAnalyzer.activeHoldTime, 0);
+    fileFrame(0.4, 100);
+    nearSeconds(app.currentAnalyzer.activeHoldTime, 0.1);
+    fileFrame(0.5, -50); // защитная проверка на неупорядоченное системное время
+    fileFrame(0.6, 100); // новая отправная точка
+    nearSeconds(app.currentAnalyzer.activeHoldTime, 0.1);
+    fileFrame(0.7, 100);
+    nearSeconds(app.currentAnalyzer.activeHoldTime, 0.2);
+    fileFrame(3.0, 100); // неявный скачок вперёд без события seeking
+    fileFrame(3.1, 100);
+    nearSeconds(app.currentAnalyzer.activeHoldTime, 0.2);
+    fileFrame(3.2, 100);
+    nearSeconds(app.currentAnalyzer.activeHoldTime, 0.3);
+  });
+}
+
 for (const [id, pose] of Object.entries(holdPoses)) {
   test(`${id}: возврат из файла к камере сохраняет время, но не переносит неподтверждённый интервал`, async () => {
     beginIdleTest();
@@ -1498,7 +1599,7 @@ for (const [id, pose] of Object.entries(holdPoses)) {
     testPose = pose();
     await loadFile('source.webm');
     fileFrame(0.1);
-    fileFrame(0.6);
+    fileFrame(0.6, 500);
     nearSeconds(app.currentAnalyzer.activeHoldTime, 0.5);
     const stream = makeStream();
     navigator.mediaDevices.getUserMedia = async () => stream;
@@ -1537,7 +1638,7 @@ for (const [id, pose] of Object.entries(holdPoses)) {
     testPose = pose();
     await loadFile('jitter.webm');
     fileFrame(0.1);
-    fileFrame(0.6);
+    fileFrame(0.6, 500);
     nearSeconds(app.currentAnalyzer.activeHoldTime, 0.5);
     fileFrame(0.58); // меньше порога fallback Loop и без события seeking
     fileFrame(0.65);
@@ -1596,8 +1697,12 @@ test('последний кадр достижения цели сохраняе
   selectCustom('1');
   submitWorkout();
   await wait(0);
-  for (const angle of [175, 130, 110, 114, 140, 175]) {
+  for (const [index, angle] of [175, 130, 95, 120, 175].entries()) {
     testPose = poseAtAngle(angle);
+    if (index === 4) {
+      testPose[11].x = testPose[23].x + 0.2;
+      testPose[11].y = testPose[23].y - 0.1;
+    }
     video.currentTime += 0.1;
     clock += 100;
     nextFrame();
@@ -1606,7 +1711,7 @@ test('последний кадр достижения цели сохраняе
   assert.equal(result.reason, 'goal');
   assert.equal(result.analytics.flaggedReps, 1);
   assert.equal(result.analytics.scorePercent, 0);
-  assert.equal(result.analytics.errors[0].name, 'Недостаточная глубина приседания');
+  assert.equal(result.analytics.errors[0].name, 'Чрезмерный наклон корпуса');
   assert.equal(result.analytics.errors[0].count, 1);
   assert.equal(element('results-grade').textContent, 'Много замечаний');
   assert.equal(element('results-error-list').children.length, 1);
@@ -1664,4 +1769,145 @@ test('повтор свободного режима не подставляет
   assert.equal(app.squatAnalyzer.repCount, 0);
   assert.equal(element('rep-target').textContent, '∞');
   assert.equal(previous.analytics.cleanReps, 1);
+});
+
+test('debug overlay обновляется на каждом кадре и очищает углы при потере позы, паузе и смене источника', async () => {
+  beginIdleTest();
+  app.selectExercise('squat');
+  app.activateWorkoutForTest();
+  assert.equal(element('debug-overlay').hidden, false);
+  testPose = poseAtAngle(175);
+  await loadFile('debug-squat.webm');
+  fileFrame(0.1);
+  let text = element('debug-data').textContent;
+  assert.match(text, /Exercise: Приседания \(squat\)/);
+  assert.match(text, /State \/ Phase: STANDING/);
+  assert.match(text, /Knee FSM avg: 175\.0°/);
+  assert.match(text, /Raw Reps: 0/);
+
+  for (const [index, angle] of [130, 90, 94, 120, 175].entries()) {
+    testPose = poseAtAngle(angle);
+    fileFrame(0.2 + index * 0.1);
+  }
+  assert.equal(app.currentAnalyzer.repCount, 1);
+  assert.match(element('debug-data').textContent, /Raw Reps: 1/);
+  testPose = null;
+  fileFrame(0.8);
+  text = element('debug-data').textContent;
+  assert.match(text, /Frame: поза отсутствует/);
+  assert.match(text, /State \/ Phase: WAITING/);
+  assert.match(text, /Knee FSM avg: —/);
+  assert.match(text, /Raw Reps: 1/);
+
+  video.pause();
+  text = element('debug-data').textContent;
+  assert.match(text, /Frame: Видео на паузе/);
+  assert.match(text, /Angles: —/);
+  assert.doesNotMatch(text, /175\.0°/);
+  app.stopCamera();
+  text = element('debug-data').textContent;
+  assert.match(text, /Raw Reps: 1/);
+  assert.match(text, /Источник остановлен/);
+  assert.match(text, /Angles: —/);
+  app.finishWorkout('manual');
+  assert.equal(element('debug-overlay').hidden, true);
+  app.selectExercise('plank');
+  assert.match(element('debug-data').textContent, /Exercise: Планка \(plank\)/);
+  assert.match(element('debug-data').textContent, /Raw Reps: — \(таймер\)/);
+});
+
+for (const [id, pose] of Object.entries(holdPoses)) {
+  test(`${id}: debug overlay показывает фактическое время и причины остановки таймера`, async () => {
+    beginIdleTest();
+    app.selectExercise(id);
+    app.activateWorkoutForTest();
+    testPose = pose();
+    await loadFile('debug-hold.webm');
+    fileFrame(0.1);
+    let text = element('debug-data').textContent;
+    assert.match(text, /State \/ Phase: — \(для удержания FSM нет\)/);
+    assert.match(text, /Raw Reps: — \(таймер\)/);
+    assert.match(text, /Hold: 0 s/);
+    assert.match(text, /нужен второй корректный кадр/);
+
+    fileFrame(0.6, 500);
+    text = element('debug-data').textContent;
+    nearSeconds(app.currentAnalyzer.activeHoldTime, 0.5);
+    assert.match(text, /Hold: 0\.5 s/);
+    assert.match(text, /Hold reason: начислено 0\.5 s/);
+    fileFrame(1.9, 1300);
+    assert.match(element('debug-data').textContent, /слишком большой интервал между кадрами/);
+    nearSeconds(app.currentAnalyzer.activeHoldTime, 0.5);
+
+    testPose = null;
+    fileFrame(2.0);
+    text = element('debug-data').textContent;
+    assert.match(text, /Hold: 0\.5 s/);
+    assert.match(text, /форма или необходимые точки не подтверждены/);
+    assert.match(text, /Frame: поза отсутствует/);
+    video.pause();
+    assert.match(element('debug-data').textContent, /Hold reason: Видео на паузе/);
+
+    video.seeking = true;
+    video.currentTime = 0.2;
+    video.dispatchEvent(new Event('seeking'));
+    assert.match(element('debug-data').textContent, /Angles: —/);
+    testPose = pose();
+    video.seeking = false;
+    video.dispatchEvent(new Event('seeked'));
+    await wait(120);
+    text = element('debug-data').textContent;
+    assert.match(text, /Hold: 0\.5 s/);
+    assert.match(text, /пауза \/ предпросмотр; время не начисляется/);
+    nearSeconds(app.currentAnalyzer.activeHoldTime, 0.5);
+  });
+}
+
+test('debug overlay показывает сохранённую FSM отжиманий, а не временную фазу предпросмотра', async () => {
+  beginIdleTest();
+  app.selectExercise('pushup');
+  app.activateWorkoutForTest();
+  video.videoWidth = 1000;
+  video.videoHeight = 600;
+  testPose = pushupPose(170);
+  await loadFile('debug-pushup.webm');
+  fileFrame(0.1);
+  video.pause();
+  assert.match(element('debug-data').textContent, /State \/ Phase: WAITING/);
+  video.seeking = true;
+  video.currentTime = 0.05;
+  video.dispatchEvent(new Event('seeking'));
+  video.seeking = false;
+  video.dispatchEvent(new Event('seeked'));
+  await wait(120);
+  const text = element('debug-data').textContent;
+  assert.equal(app.currentAnalyzer.currentPhase, 'WAITING');
+  assert.match(text, /State \/ Phase: WAITING/);
+  assert.match(text, /Preview phase: TOP \(не сохранена\)/);
+  assert.match(text, /Frame: предпросмотр на паузе/);
+});
+
+test('debug overlay сообщает через console.warn конкретные некорректные входы без спама по кадрам', async () => {
+  beginIdleTest();
+  app.selectExercise('squat');
+  app.activateWorkoutForTest();
+  testPose = poseAtAngle(175);
+  testPose[27].x = NaN;
+  delete testPose[26].x;
+  const messages = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => messages.push(args.join(' '));
+  try {
+    await loadFile('debug-invalid.webm');
+    fileFrame(0.1);
+    const count = messages.length;
+    assert.ok(count > 0);
+    assert.match(messages.join('\n'), /left ankle \[27\]: x=NaN/);
+    assert.match(messages.join('\n'), /right knee \[26\]: x=undefined/);
+    for (let i = 2; i <= 5; i += 1) fileFrame(i / 10);
+    assert.equal(messages.length, count);
+    assert.match(element('debug-data').textContent, /Knee FSM avg: —/);
+  } finally {
+    console.warn = originalWarn;
+  }
 });
